@@ -12,7 +12,7 @@ Makes short vertical clips for YouTube, Instagram and TikTok from our own record
 - Recordings, transcripts, finished clips, logins and keys never go into the repository. People are seen and heard in them, and the repository is public. They stay in this account, outside the checkout.
 - Nothing is published without the owner's yes to that clip. Before it he gets a link to the finished clip and the text that would go with it.
 - Every picture, video and piece of music that is not ours needs a licence that allows this use; the clip's record says where each one comes from.
-- strih-snv is a live production computer. This project reads finished recordings from it and changes nothing there. dcontroller's plan of events says when it is in use (`~/.claude/rules/av-rig-services.md`).
+- strih-snv is a live production computer. This project reads finished recordings from it and changes nothing there. dcontroller's plan of events says when it is in use: `GET https://dcontroller.newlevel.media/api/events`; while `stop` is true, nothing is done there.
 
 ## This computer
 
