@@ -1,0 +1,22 @@
+/target
+__pycache__/
+.venv/
+node_modules/
+.env
+*.env.local
+TARGETS.md
+*.pem
+*.key
+
+# recordings, transcripts and clips never go into this public repository
+/media/
+/work/
+*.mkv
+*.mp4
+*.mov
+*.wav
+*.mp3
+*.srt
+*.ass
+
+/.claude/worktrees/
