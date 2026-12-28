@@ -113,8 +113,8 @@ async fn a_refusal_is_certain() {
         let rig = Rig::new().await;
         rig.fake.behave(service.key(), Mode::Refuse);
         let failure = rig.press(service).await.unwrap_err();
-        assert!(failure.is_certain);
-        assert_eq!(failure.why, Why::Refused, "{service:?}: {}", failure.answer);
+        assert!(failure.is_certain());
+        assert_eq!(failure.why(), Why::Refused, "{service:?}: {}", failure.answer());
         assert_eq!(rig.fake.published(), []);
     }
 }
@@ -125,7 +125,7 @@ async fn a_login_that_is_over_is_told_apart() {
         let rig = Rig::new().await;
         rig.fake.behave(service.key(), Mode::LoggedOut);
         let failure = rig.press(service).await.unwrap_err();
-        assert_eq!((failure.is_certain, failure.why), (true, Why::Login), "{service:?}");
+        assert_eq!((failure.is_certain(), failure.why()), (true, Why::Login), "{service:?}");
     }
 }
 
@@ -135,7 +135,7 @@ async fn an_answer_that_never_comes_is_not_called_a_failure() {
         let rig = Rig::new().await;
         rig.fake.behave(service.key(), Mode::Lost);
         let failure = rig.press(service).await.unwrap_err();
-        assert!(!failure.is_certain, "{service:?}: {}", failure.answer);
+        assert!(!failure.is_certain(), "{service:?}: {}", failure.answer());
         assert_eq!(rig.fake.published().len(), 1);
     }
 }
@@ -161,7 +161,7 @@ async fn a_break_in_the_middle() {
         let rig = Rig::of_size(if service == Service::Tiktok { 70_000_000 } else { 1000 }).await;
         rig.fake.behave(service.key(), Mode::Half);
         let failure = rig.press(service).await.unwrap_err();
-        assert_eq!((failure.is_certain, failure.why), (true, Why::Unreachable), "{service:?}");
+        assert_eq!((failure.is_certain(), failure.why()), (true, Why::Unreachable), "{service:?}");
         assert_eq!(rig.fake.published(), []);
     }
 }
@@ -182,7 +182,7 @@ async fn what_is_out_but_not_as_asked_is_told() {
         let rig = Rig::new().await;
         rig.fake.behave(service.key(), Mode::Partly);
         let failure = rig.press(service).await.unwrap_err();
-        assert!(failure.is_certain && failure.answer.contains(answer), "{}", failure.answer);
+        assert!(failure.is_certain() && failure.answer().contains(answer), "{}", failure.answer());
     }
 }
 
@@ -198,8 +198,8 @@ async fn a_service_that_is_not_there_gets_nothing() {
     for service in Service::ALL {
         let failure =
             services.publish(service, &video, &Text::default(), &|_| Ok(())).await.unwrap_err();
-        assert_eq!((failure.is_certain, failure.why), (true, Why::Unreachable));
-        assert!(!failure.answer.contains("127.0.0.1:"), "{}", failure.answer);
+        assert_eq!((failure.is_certain(), failure.why()), (true, Why::Unreachable));
+        assert!(!failure.answer().contains("127.0.0.1:"), "{}", failure.answer());
     }
 }
 
@@ -223,7 +223,7 @@ async fn an_account_counts_when_its_file_can_be_read() {
     let video = Videos::default().open(&folder.path().join("youtube.json")).unwrap();
     for service in [Service::Youtube, Service::Facebook] {
         let result = services.publish(service, &video, &Text::default(), &|_| Ok(())).await;
-        assert!(result.unwrap_err().is_certain);
+        assert!(result.unwrap_err().is_certain());
     }
 }
 
@@ -238,7 +238,7 @@ async fn an_error_after_the_publishing_call_is_looked_into() {
         let rig = Rig::new().await;
         rig.fake.behave(service.key(), Mode::ErrorAndLost);
         let failure = rig.press(service).await.unwrap_err();
-        assert!(!failure.is_certain, "{service:?} is out: {}", failure.answer);
+        assert!(!failure.is_certain(), "{service:?} is out: {}", failure.answer());
     }
 }
 
@@ -252,7 +252,7 @@ async fn youtube_that_has_every_byte_is_only_asked_again() {
     let rig = Rig::new().await;
     rig.fake.behave("youtube", Mode::WholeAndLost);
     let failure = rig.press(Service::Youtube).await.unwrap_err();
-    assert!(!failure.is_certain, "it is out: {}", failure.answer);
+    assert!(!failure.is_certain(), "it is out: {}", failure.answer());
     rig.is_out_once(Service::Youtube);
 }
 
@@ -265,7 +265,7 @@ async fn a_login_that_may_do_more_is_not_used() {
         assert!(matches!(rig.services.connection(service), Connection::Refused(_)));
         // It is asked again at the press, and nothing of the upload begins.
         let failure = rig.press(service).await.unwrap_err();
-        assert_eq!((failure.is_certain, failure.why), (true, Why::TooMuch));
+        assert_eq!((failure.is_certain(), failure.why()), (true, Why::TooMuch));
         let calls = rig.fake.calls();
         let only = ["/google/token", "/google/tokeninfo", "/graph/debug_token", "/oauth/token/"];
         assert!(calls.iter().all(|call| only.iter().any(|end| call.ends_with(end))), "{calls:?}");
@@ -305,7 +305,7 @@ async fn there_are_no_other_calls_than_these() {
             let _ = rig.press(service).await;
             let _ = rig.services.check(service).await;
             let place = rig.place.lock().unwrap().clone();
-            let _ = rig.services.look(service, &place.unwrap_or_default(), false).await;
+            let _ = look(&rig.services, service, &place.unwrap_or_default(), false).await;
             made.extend(rig.fake.calls());
         }
     }
@@ -320,7 +320,7 @@ async fn no_secret_comes_out_with_an_answer() {
             rig.fake.behave(service.key(), mode);
             let answer = match rig.press(service).await {
                 Ok(done) => done.answer,
-                Err(failure) => failure.answer,
+                Err(failure) => failure.answer().to_owned(),
             };
             for secret in
                 ["fake-access", "fake-app-word", "fake-refresh", "/session/", "upload_token"]
@@ -336,10 +336,10 @@ async fn what_was_written_down_is_enough_to_ask_later() {
     for service in Service::ALL {
         let rig = Rig::new().await;
         rig.fake.behave(service.key(), Mode::Lost);
-        assert!(!rig.press(service).await.unwrap_err().is_certain);
+        assert!(!rig.press(service).await.unwrap_err().is_certain());
         let place = rig.place();
-        let look = || rig.services.look(service, &place, false);
-        assert!(!look().await.unwrap_err().is_certain, "{service:?} still says nothing");
+        let look = || look(&rig.services, service, &place, false);
+        assert!(!look().await.unwrap_err().is_certain(), "{service:?} still says nothing");
         rig.fake.behave(service.key(), Mode::Good);
         assert!(look().await.is_ok(), "{service:?} says it now");
         rig.is_out_once(service);
@@ -356,9 +356,9 @@ async fn what_was_written_down_is_enough_to_ask_later() {
     let text = Text::default();
     let publish = rig.services.publish(Service::Youtube, &video, &text, &keep);
     let failure = publish.await.unwrap_err();
-    assert!(failure.is_certain, "what cannot be written down does not go out");
+    assert!(failure.is_certain(), "what cannot be written down does not go out");
     let place = place.lock().unwrap().clone();
-    assert!(rig.services.look(Service::Youtube, &place, true).await.unwrap_err().is_certain);
+    assert!(look(&rig.services, Service::Youtube, &place, true).await.unwrap_err().is_certain());
     assert_eq!(rig.fake.published(), []);
 }
 
@@ -378,10 +378,10 @@ async fn facebook_takes_ninety_seconds() {
     rig.press(Service::Facebook).await.unwrap();
     let rig = Rig::of(cc_fake::video(91, 1000)).await;
     let failure = rig.press(Service::Facebook).await.unwrap_err();
-    assert_eq!((failure.is_certain, failure.why), (true, Why::TooLong));
+    assert_eq!((failure.is_certain(), failure.why()), (true, Why::TooLong));
     assert!(!rig.fake.calls().iter().any(|call| call.contains("video_reels")));
     let rig = Rig::of(b"no video".to_vec()).await;
-    assert_eq!(rig.press(Service::Facebook).await.unwrap_err().why, Why::File);
+    assert_eq!(rig.press(Service::Facebook).await.unwrap_err().why(), Why::File);
 }
 
 #[test]
@@ -404,6 +404,19 @@ fn a_fingerprint_is_of_the_bytes() {
     assert!(open.is_untouched());
     std::fs::write(&path, "abe").unwrap();
     assert!(!open.is_untouched());
+}
+
+async fn look(
+    services: &Services,
+    service: Service,
+    place: &str,
+    is_patient: bool,
+) -> Result<Done, Failure> {
+    if is_patient {
+        services.look(service, place).await
+    } else {
+        services.look_now(service, place).await.expect("nobody else is there")
+    }
 }
 
 /// What a person's browser does with the address: Google sends it back with a code.
@@ -452,21 +465,21 @@ async fn review_account_gone() {
     for service in Service::ALL {
         let rig = Rig::new().await;
         rig.fake.behave(service.key(), Mode::Lost);
-        assert!(!rig.press(service).await.unwrap_err().is_certain);
+        assert!(!rig.press(service).await.unwrap_err().is_certain());
         let login = rig.folder.path().join(format!("{}.json", service.key()));
         std::fs::remove_file(login).unwrap();
         for is_patient in [false, true] {
-            let failure = rig.services.look(service, &rig.place(), is_patient).await.unwrap_err();
-            assert!(!failure.is_certain, "{service:?} is out: {}", failure.answer);
+            let failure = look(&rig.services, service, &rig.place(), is_patient).await.unwrap_err();
+            assert!(!failure.is_certain(), "{service:?} is out: {}", failure.answer());
         }
     }
     let rig = Rig::new().await;
     rig.fake.behave("facebook", Mode::Lost);
-    assert!(!rig.press(Service::Facebook).await.unwrap_err().is_certain);
+    assert!(!rig.press(Service::Facebook).await.unwrap_err().is_certain());
     let off = Settings { is_facebook_on: false, ..rig.settings.clone() };
     let services = Services::new(Some(rig.folder.path().into()), off).unwrap();
-    let failure = services.look(Service::Facebook, &rig.place(), false).await.unwrap_err();
-    assert!(!failure.is_certain, "it is out: {}", failure.answer);
+    let failure = look(&services, Service::Facebook, &rig.place(), false).await.unwrap_err();
+    assert!(!failure.is_certain(), "it is out: {}", failure.answer());
 }
 
 /// The same file is written over while it is uploaded.
@@ -516,11 +529,11 @@ async fn review_one_count_of_bytes_is_not_enough() {
     let text = Text::default();
     assert!(rig.services.publish(Service::Youtube, &video, &text, &keep).await.is_err());
     let place = place.lock().unwrap().clone();
-    let once = rig.services.look(Service::Youtube, &place, false).await.unwrap_err();
-    assert!(!once.is_certain, "{}", once.answer);
+    let once = look(&rig.services, Service::Youtube, &place, false).await.unwrap_err();
+    assert!(!once.is_certain(), "{}", once.answer());
     // The same count after a while: nobody sends any more, and an unfinished upload is no video.
-    let twice = rig.services.look(Service::Youtube, &place, true).await.unwrap_err();
-    assert!(twice.is_certain, "{}", twice.answer);
+    let twice = look(&rig.services, Service::Youtube, &place, true).await.unwrap_err();
+    assert!(twice.is_certain(), "{}", twice.answer());
 }
 
 #[tokio::test]
@@ -528,7 +541,7 @@ async fn review_an_odd_answer_is_not_remembered() {
     for service in Service::ALL {
         let rig = Rig::new().await;
         rig.fake.behave(service.key(), Mode::NoScopes);
-        assert!(rig.press(service).await.unwrap_err().is_certain, "{service:?}");
+        assert!(rig.press(service).await.unwrap_err().is_certain(), "{service:?}");
         assert_eq!(rig.fake.published(), []);
         assert_eq!(rig.services.connection(service), Connection::Ready, "{service:?}");
     }

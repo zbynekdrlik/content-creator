@@ -12,7 +12,7 @@ use axum::routing::{get, post, put};
 use axum::{Extension, Json, Router};
 use cc_core::api::Connection;
 use cc_core::{Service, State as PostState, Text, api, problems};
-use cc_publish::{Failure, Services, Video, Videos, Why};
+use cc_publish::{Done, Failure, Services, Video, Videos};
 use serde::Deserialize;
 use tokio::sync::broadcast;
 use tower_http::services::{ServeDir, ServeFile};
@@ -26,6 +26,8 @@ use crate::{Audit, Clips, Door, Store};
 const QUIET: Duration = Duration::from_secs(30);
 /// So long a person waits for a service to say whether the video is there.
 const ANSWER: Duration = Duration::from_secs(30);
+/// The longest pause before a result is written once more.
+const AGAIN: Duration = Duration::from_secs(30);
 
 struct Inner {
     door: Door,
@@ -62,6 +64,7 @@ impl IntoResponse for Refused {
             api::Error::State(_)
             | api::Error::Changed
             | api::Error::VideoChanged
+            | api::Error::Busy
             | api::Error::NotConnected => StatusCode::CONFLICT,
             api::Error::Text(_) => StatusCode::UNPROCESSABLE_ENTITY,
             api::Error::Server => StatusCode::INTERNAL_SERVER_ERROR,
@@ -108,22 +111,29 @@ impl App {
                 }
             }
             for lost in lost {
-                app.clone().ask_for(lost, true).await;
+                let Lost { clip, service, place } = lost;
+                let result = app.0.services.look(service, &place).await;
+                app.settle(&clip, service, result);
             }
         });
         Ok(())
     }
 
-    /// Whether the service has said something for sure, which is then kept.
-    async fn ask_for(self, Lost { clip, service, place }: Lost, is_patient: bool) -> bool {
-        let result = self.0.services.look(service, &place, is_patient).await;
-        if matches!(&result, Err(failure) if !failure.is_certain) {
+    /// Keeps what the service has said for sure. Says whether it did.
+    fn settle(&self, clip: &str, service: Service, result: Result<Done, Failure>) -> bool {
+        if result.as_ref().is_err_and(|failure| !failure.is_certain()) {
             return false;
         }
-        let of = Of { clip: &clip, service, proposal: &Text::default() };
+        let of = Of { clip, service, proposal: &Text::default() };
         let is_settled = self.0.store.settle(of, result).is_ok();
-        self.tell(&clip);
+        self.tell(clip);
         is_settled
+    }
+
+    /// Asks the service once whether the video is there after all. Nothing when it was not asked.
+    async fn ask_now(self, Lost { clip, service, place }: Lost) -> Option<bool> {
+        let result = self.0.services.look_now(service, &place).await?;
+        Some(self.settle(&clip, service, result))
     }
 
     /// The oldest first.
@@ -184,26 +194,62 @@ impl App {
         let fingerprint = self.open(found).ok().map(|video| video.fingerprint().to_owned());
         let Some(file) = &found.file else {
             let title = slug.clone();
-            return Ok(api::Clip { title, slug, fingerprint, is_broken: true, posts: Vec::new() });
+            let posts = self.open_posts(&slug)?;
+            return Ok(api::Clip {
+                title,
+                slug,
+                fingerprint,
+                is_broken: true,
+                is_gone: false,
+                posts,
+            });
         };
         let post = |service: Service| {
             let proposal = file.texts.get(&service).cloned().unwrap_or_default();
-            let row = self.0.store.post(Of { clip: &slug, service, proposal: &proposal })?;
-            Ok(api::Post {
-                service,
-                connection: self.0.services.connection(service),
-                account: self.0.addresses.get(&service).cloned(),
-                wait: row.wait(self.0.look_after),
-                state: row.state,
-                text: row.text,
-                link: row.link,
-                by_hand: row.by_hand,
-                note: row.note,
-                answer: row.answer,
-            })
+            self.post(Of { clip: &slug, service, proposal: &proposal })
         };
         let posts = Service::ALL.into_iter().map(post).collect::<Result<_, api::Error>>()?;
-        Ok(api::Clip { title: file.title.clone(), slug, fingerprint, is_broken: false, posts })
+        let title = file.title.clone();
+        Ok(api::Clip { title, slug, fingerprint, is_broken: false, is_gone: false, posts })
+    }
+
+    fn post(&self, of: Of) -> Result<api::Post, api::Error> {
+        let row = self.0.store.post(of)?;
+        Ok(api::Post {
+            service: of.service,
+            connection: self.0.services.connection(of.service),
+            account: self.0.addresses.get(&of.service).cloned(),
+            wait: row.wait(self.0.look_after),
+            state: row.state,
+            text: row.text,
+            link: row.link,
+            by_hand: row.by_hand,
+            note: row.note,
+            answer: row.answer,
+        })
+    }
+
+    /// Without the texts of `clip.json` only what is still open can be decided.
+    fn open_posts(&self, clip: &str) -> Result<Vec<api::Post>, api::Error> {
+        let open = self.0.store.open_posts()?.into_iter().filter(|(open, _)| open == clip);
+        let text = Text::default();
+        open.map(|(_, service)| self.post(Of { clip, service, proposal: &text })).collect()
+    }
+
+    /// A clip whose folder somebody has taken away.
+    fn gone(&self, slug: &str) -> Result<api::Clip, api::Error> {
+        let posts = self.open_posts(slug)?;
+        let (title, slug) = (slug.into(), slug.into());
+        Ok(api::Clip { title, slug, fingerprint: None, is_broken: true, is_gone: true, posts })
+    }
+
+    /// The clip as it is now, also without its folder.
+    async fn answer_open(&self, slug: String) -> Answer<api::Clip> {
+        let show = move |app: &Self| match app.0.clips.find(&slug) {
+            Some(found) => app.shown(&found),
+            None => app.gone(&slug),
+        };
+        Ok(Json(self.reading(show).await?))
     }
 
     async fn answer(&self, found: Found) -> Answer<api::Clip> {
@@ -235,12 +281,17 @@ impl App {
             app.0.services.publish(service, &video, &text, &keep).await
         };
         // In a task of its own, so that a panic comes back as an error.
-        let result = tokio::spawn(sent).await.unwrap_or_else(|error| {
-            Err(Failure { is_certain: false, why: Why::Unreachable, answer: error.to_string() })
-        });
+        let result = tokio::spawn(sent)
+            .await
+            .unwrap_or_else(|error| Err(Failure::unknown(error.to_string())));
         let of = Of { clip: &clip, service, proposal: &Text::default() };
-        if let Err(error) = self.0.store.finish(of, result) {
-            tracing::error!(clip, ?error, "the result is not kept, the next start asks for it");
+        // Until it is written the page says that the clip is on its way, so it is tried for as long
+        // as the server lives. After that the next start asks the service.
+        let mut pause = Duration::from_millis(100);
+        while let Err(api::Error::Server) = self.0.store.finish(of, result.clone()) {
+            tracing::error!(clip, "the result is not written yet");
+            tokio::time::sleep(pause).await;
+            pause = (pause * 2).min(AGAIN);
         }
         self.tell(&clip);
     }
@@ -277,7 +328,14 @@ async fn clips(State(app): State<App>, Extension(Who(who)): Extension<Who>) -> A
             tracing::error!(%error, "the folder with the clips cannot be read");
             api::Error::Server
         })?;
-        all.iter().map(|found| app.shown(found)).collect()
+        let mut clips: Vec<api::Clip> =
+            all.iter().map(|found| app.shown(found)).collect::<Result<_, _>>()?;
+        for (slug, _) in app.0.store.open_posts()? {
+            if clips.iter().all(|clip| clip.slug != slug) {
+                clips.push(app.gone(&slug)?);
+            }
+        }
+        Ok(clips)
     });
     Ok(Json(api::Clips { who, clips: clips.await? }))
 }
@@ -372,8 +430,9 @@ async fn looked(
     Path((slug, service)): Path<(String, String)>,
     Json(api::Looked { is_there }): Json<api::Looked>,
 ) -> Answer<api::Clip> {
-    let (found, service, proposal) = app.find(&slug, &service)?;
-    let of = Of { clip: &slug, service, proposal: &proposal };
+    // Not `find`: the folder of the clip may be gone, and its result still has to be decided.
+    let service = Service::from_key(&service).ok_or(api::Error::NotFound)?;
+    let of = Of { clip: &slug, service, proposal: &Text::default() };
     let after = app.0.look_after;
     let row = app.0.store.post(of)?;
     // The service is asked once more before another press is allowed: it may know better by now.
@@ -384,14 +443,18 @@ async fn looked(
     {
         let lost = Lost { clip: slug.clone(), service, place };
         // In a task of its own: broken off in the middle it could lose the new login of TikTok.
-        let look = tokio::spawn(app.clone().ask_for(lost, false));
-        if matches!(tokio::time::timeout(ANSWER, look).await, Ok(Ok(true))) {
-            return app.answer(found).await;
+        let ask = tokio::spawn(app.clone().ask_now(lost));
+        match tokio::time::timeout(ANSWER, ask).await {
+            Ok(Ok(Some(true))) => return app.answer_open(slug).await,
+            // It was asked and does not know, so the person who has looked decides.
+            Ok(Ok(Some(false))) => {}
+            // Busy with another clip, or too slow: nobody decides without its answer.
+            _ => return Err(api::Error::Busy.into()),
         }
     }
     app.0.store.looked(of, &who, is_there, after)?;
     app.tell(&slug);
-    app.answer(found).await
+    app.answer_open(slug).await
 }
 
 async fn take_back(
@@ -399,10 +462,10 @@ async fn take_back(
     Extension(Who(who)): Extension<Who>,
     Path((slug, service)): Path<(String, String)>,
 ) -> Answer<api::Clip> {
-    let (found, service, proposal) = app.find(&slug, &service)?;
-    app.0.store.take_back(Of { clip: &slug, service, proposal: &proposal }, &who)?;
+    let service = Service::from_key(&service).ok_or(api::Error::NotFound)?;
+    app.0.store.take_back(Of { clip: &slug, service, proposal: &Text::default() }, &who)?;
     app.tell(&slug);
-    app.answer(found).await
+    app.answer_open(slug).await
 }
 
 /// A WebSocket that says which clip has changed. The page then asks for it.

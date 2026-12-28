@@ -1,4 +1,4 @@
-import { statSync } from 'node:fs';
+import { rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from './rig';
 
@@ -130,4 +130,23 @@ test('the service is asked before a person may publish again', async ({ clip }) 
   await missing.click();
   await expect(card.getByText('Zverejnené', { exact: true })).toBeVisible();
   expect(await clip.published('instagram')).toHaveLength(1);
+});
+
+test('a clip whose folder is gone can still be decided', async ({ page, clip }) => {
+  await clip.behave('youtube', 'lost');
+  const card = (await clip.open()).card('youtube');
+  await card.getByRole('button', { name: 'Zverejniť' }).click();
+  await expect(card.getByText('Treba skontrolovať')).toBeVisible({ timeout: 15_000 });
+  await page.goto('about:blank');
+  rmSync(clip.folder, { recursive: true });
+
+  await page.goto('/');
+  // Its title was in the folder too.
+  await page.getByRole('link', { name: clip.slug }).click();
+  await expect(page.getByText('Priečinok s klipom už na serveri nie je.')).toBeVisible();
+  await expect(page.getByRole('region')).toHaveCount(1);
+  await card.getByRole('button', { name: 'Video tam je', exact: true }).click();
+  await page.getByRole('link', { name: 'Všetky klipy' }).click();
+  await expect(page.getByRole('heading', { name: 'Klipy', exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: clip.slug })).toHaveCount(0);
 });

@@ -29,7 +29,17 @@ pub fn ClipPage(slug: String) -> impl IntoView {
             watched.set(Some(newest));
         }
     });
-    let is_new = Memo::new(move |_| watched.with(Option::is_some) && watched.get() != newest.get());
+    let is_new = Memo::new(move |_| {
+        watched.with(Option::is_some)
+            && newest.with(Option::is_some)
+            && watched.get() != newest.get()
+    });
+    let is_gone = Memo::new(move |_| clip.with(|c| c.as_ref().is_some_and(|c| c.is_gone)));
+    // Without its texts or its folder a clip has only what is still to be decided.
+    let services = Memo::new(move |_| {
+        let has = |clip: &api::Clip| clip.posts.iter().map(|post| post.service).collect::<Vec<_>>();
+        clip.with(|clip| clip.as_ref().map(has).unwrap_or_default())
+    });
     let address = move || {
         let watched = watched.get()?;
         Some(slug.with_value(|slug| format!("/api/clips/{slug}/video?v={watched}#t=0.1")))
@@ -48,7 +58,9 @@ pub fn ClipPage(slug: String) -> impl IntoView {
             <h1>{title}</h1>
             <div class="one">
                 <div class="watch">
-                    <video class="player" src=address controls playsinline preload="metadata"></video>
+                    <Show when=move || !is_gone.get()>
+                        <video class="player" src=address controls playsinline preload="metadata"></video>
+                    </Show>
                     <Show when=move || is_new.get()>
                         <p class="problem" role="alert">
                             "Video sa medzitým zmenilo. Pred zverejnením si pozrite nové."
@@ -64,22 +76,19 @@ pub fn ClipPage(slug: String) -> impl IntoView {
                 </div>
                 <div class="cards">
                     {move || {
-                        if is_broken.get() {
-                            view! {
-                                <p class="problem">
-                                    "Ku klipu chýbajú texty alebo sú poškodené, preto sa zatiaľ nedá zverejniť."
-                                </p>
-                            }
-                                .into_any()
+                        let words = if is_gone.get() {
+                            "Priečinok s klipom už na serveri nie je. Treba ešte rozhodnúť, či sa video zverejnilo."
                         } else {
-                            Service::ALL
-                                .map(|service| {
-                                    let post = Memo::new(move |_| clip.with(|clip| find(clip.as_ref(), service)));
-                                    view! { <Card slug=slug.get_value() service post watched is_new /> }
-                                })
-                                .collect_view()
-                                .into_any()
-                        }
+                            "Ku klipu chýbajú texty alebo sú poškodené, preto sa zatiaľ nedá zverejniť."
+                        };
+                        is_broken.get().then(|| view! { <p class="problem">{words}</p> })
+                    }}
+                    {move || {
+                        let cards = services.get().into_iter().map(|service| {
+                            let post = Memo::new(move |_| clip.with(|clip| find(clip.as_ref(), service)));
+                            view! { <Card slug=slug.get_value() service post watched is_new /> }
+                        });
+                        cards.collect_view()
                     }}
                 </div>
             </div>

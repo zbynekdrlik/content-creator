@@ -7,6 +7,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use aws_lc_rs::digest::{Context, SHA256};
 use futures_util::{Stream, stream};
+use reqwest::header::CONTENT_LENGTH;
+use reqwest::{Body, RequestBuilder};
+
+use crate::proof::Before;
 
 const PART: usize = 256 * 1024;
 
@@ -24,6 +28,45 @@ impl Stamp {
             about.ctime(),
             about.ctime_nsec(),
         ])
+    }
+}
+
+const CHANGED: &str = "the video was changed while it was uploaded";
+
+/// Stands before the last piece of a video. Without that piece no service has a whole video, so
+/// where the upload itself puts the video out, the proof that it is not out lies here, and the last
+/// piece takes it away.
+#[derive(Clone)]
+pub struct Gate(Arc<Mutex<Pass>>);
+
+enum Pass {
+    /// The last piece may leave. The proof is there unless an earlier last piece took it.
+    Open(Option<Before>),
+    Closed,
+}
+
+impl Gate {
+    pub fn new(before: Option<Before>) -> Self {
+        Self(Arc::new(Mutex::new(Pass::Open(before))))
+    }
+
+    fn close(&self) -> Option<Option<Before>> {
+        let mut pass = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        match std::mem::replace(&mut *pass, Pass::Closed) {
+            Pass::Open(before) => Some(before),
+            Pass::Closed => None,
+        }
+    }
+
+    fn pass(&self) -> io::Result<()> {
+        let is_open = self.close().is_some();
+        if is_open { Ok(()) } else { Err(io::Error::other("the upload was given up")) }
+    }
+
+    /// Gives the proof back when the last piece is still here. It cannot leave after this, also when
+    /// the connection still works on the request.
+    pub fn take_back(&self) -> Option<Before> {
+        self.close().flatten()
     }
 }
 
@@ -102,25 +145,51 @@ impl Video {
         self.file.metadata().is_ok_and(|about| Stamp::of(&about).0[..4] == self.stamp.0[..4])
     }
 
-    /// `length` bytes from `from`, never all of them in memory.
-    pub(crate) fn part(
+    /// Puts `length` bytes from `from` into a request, never all of them in memory. The last piece
+    /// of the video stays here until the gate lets it out.
+    pub(crate) fn put_into(
+        &self,
+        request: RequestBuilder,
+        from: u64,
+        length: u64,
+        gate: &Gate,
+    ) -> RequestBuilder {
+        let pieces = self.pieces(from, length, gate.clone());
+        request.header(CONTENT_LENGTH, length).body(Body::wrap_stream(pieces))
+    }
+
+    fn pieces(
         &self,
         from: u64,
         length: u64,
+        gate: Gate,
     ) -> impl Stream<Item = io::Result<Vec<u8>>> + Send + 'static {
-        let (file, end) = (self.file.clone(), from + length);
+        let (video, end) = (self.clone(), from + length);
         stream::try_unfold(from, move |at| {
-            let file = file.clone();
+            let (video, gate) = (video.clone(), gate.clone());
             async move {
                 if at >= end {
                     return Ok(None);
                 }
                 let size = usize::try_from(end - at).unwrap_or(PART).min(PART);
+                let next = at + size as u64;
                 let read = tokio::task::spawn_blocking(move || {
-                    let mut part = vec![0; size];
-                    file.read_exact_at(&mut part, at).map(|()| part)
+                    let mut piece = vec![0; size];
+                    video.file.read_exact_at(&mut piece, at)?;
+                    // After the reading: what was read is then the old one, or it is not sent.
+                    if !video.is_untouched() {
+                        return Err(io::Error::other(CHANGED));
+                    }
+                    if next == video.size {
+                        // The time of a file can be set back, its bytes cannot.
+                        if fingerprint(&video.file)? != video.fingerprint || !video.is_untouched() {
+                            return Err(io::Error::other(CHANGED));
+                        }
+                        gate.pass()?;
+                    }
+                    Ok(piece)
                 });
-                Ok(Some((read.await.map_err(io::Error::other)??, at + size as u64)))
+                Ok(Some((read.await.map_err(io::Error::other)??, next)))
             }
         })
     }
@@ -172,5 +241,64 @@ impl Video {
             at = next;
         }
         Err(io::Error::other("no such box"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::pin::pin;
+
+    use futures_util::StreamExt as _;
+
+    use super::*;
+
+    const SIZE: usize = 2 * PART + 1000;
+
+    fn rig() -> (tempfile::TempDir, PathBuf, Video) {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("clip.mp4");
+        std::fs::write(&path, vec![b'a'; SIZE]).unwrap();
+        let video = Videos::default().open(&path).unwrap();
+        (folder, path, video)
+    }
+
+    #[tokio::test]
+    async fn nothing_of_a_changed_file_is_sent_on() {
+        let (_folder, path, video) = rig();
+        let gate = Gate::new(Some(Before::new()));
+        let mut pieces = pin!(video.pieces(0, SIZE as u64, gate.clone()));
+        assert!(pieces.next().await.unwrap().is_ok());
+        std::fs::write(&path, vec![b'b'; SIZE]).unwrap();
+        assert!(pieces.next().await.unwrap().is_err());
+        assert!(gate.take_back().is_some(), "the last piece is still here");
+    }
+
+    #[tokio::test]
+    async fn the_last_piece_is_held_back_also_when_the_time_of_the_file_lies() {
+        let (_folder, path, video) = rig();
+        let time = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let gate = Gate::new(Some(Before::new()));
+        let mut pieces = pin!(video.pieces(0, SIZE as u64, gate.clone()));
+        std::fs::write(&path, vec![b'b'; SIZE]).unwrap();
+        File::options().write(true).open(&path).unwrap().set_modified(time).unwrap();
+        assert!(pieces.next().await.unwrap().is_ok());
+        assert!(pieces.next().await.unwrap().is_ok());
+        assert!(pieces.next().await.unwrap().is_err());
+        assert!(gate.take_back().is_some());
+    }
+
+    #[tokio::test]
+    async fn the_last_piece_takes_the_proof_and_does_not_leave_without_the_gate() {
+        let (_folder, _, video) = rig();
+        let gate = Gate::new(Some(Before::new()));
+        let all: Vec<_> = video.pieces(0, SIZE as u64, gate.clone()).collect().await;
+        assert_eq!(all.iter().map(|piece| piece.as_ref().unwrap().len()).sum::<usize>(), SIZE);
+        assert!(gate.take_back().is_none());
+
+        // Given up while the connection still asks for pieces.
+        let gate = Gate::new(Some(Before::new()));
+        assert!(gate.take_back().is_some());
+        let all: Vec<_> = video.pieces(0, SIZE as u64, gate).collect().await;
+        assert_eq!(all.iter().filter(|piece| piece.is_ok()).count(), 2);
     }
 }

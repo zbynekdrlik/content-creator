@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::{Failure, Why};
+use crate::proof::{Trouble, Why};
 
 pub struct Permissions {
     /// Without these nothing can be published.
@@ -38,22 +38,23 @@ pub const TIKTOK: Permissions =
     Permissions { needed: &["video.upload"], harmless: &["user.info.basic"] };
 
 impl Permissions {
-    pub fn check(&self, granted: &BTreeSet<String>) -> Result<(), Failure> {
+    pub fn check(&self, granted: &BTreeSet<String>) -> Result<(), Trouble> {
+        // An answer that names none is an odd answer, and says nothing about the login.
+        if granted.is_empty() {
+            return Err(Trouble::new(Why::Unreachable, "the answer has no permissions"));
+        }
         let is_known = |one: &&String| {
             self.needed.contains(&one.as_str()) || self.harmless.contains(&one.as_str())
         };
         let more: Vec<&str> =
             granted.iter().filter(|one| !is_known(one)).map(String::as_str).collect();
         if !more.is_empty() {
-            return Err(Failure::certain(Why::TooMuch, format!("too much: {}", more.join(", "))));
+            return Err(Trouble::new(Why::TooMuch, format!("too much: {}", more.join(", "))));
         }
         let missing: Vec<&str> =
             self.needed.iter().filter(|one| !granted.contains(**one)).copied().collect();
         if !missing.is_empty() {
-            return Err(Failure::certain(
-                Why::TooLittle,
-                format!("missing: {}", missing.join(", ")),
-            ));
+            return Err(Trouble::new(Why::TooLittle, format!("missing: {}", missing.join(", "))));
         }
         Ok(())
     }
@@ -72,14 +73,14 @@ mod tests {
     #[test]
     fn only_what_is_needed_is_let_through() {
         let why = |permissions: &Permissions, granted: &str| {
-            permissions.check(&listed(granted)).err().map(|failure| failure.why)
+            permissions.check(&listed(granted)).err().map(|trouble| trouble.why)
         };
         let upload = "https://www.googleapis.com/auth/youtube.upload";
         assert_eq!(why(&YOUTUBE, upload), None);
         for more in ["https://www.googleapis.com/auth/youtube", "openid"] {
             assert_eq!(why(&YOUTUBE, &format!("{upload} {more}")), Some(Why::TooMuch));
         }
-        assert_eq!(why(&YOUTUBE, ""), Some(Why::TooLittle));
+        assert_eq!(why(&YOUTUBE, ""), Some(Why::Unreachable));
         assert_eq!(why(&TIKTOK, "user.info.basic,video.upload"), None);
         assert_eq!(why(&TIKTOK, "video.upload,video.publish"), Some(Why::TooMuch));
         assert_eq!(why(&TIKTOK, "user.info.basic"), Some(Why::TooLittle));

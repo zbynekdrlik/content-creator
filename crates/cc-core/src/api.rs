@@ -25,8 +25,11 @@ pub struct Clip {
     pub title: String,
     /// Of the video as it is now. Nothing when it cannot be read.
     pub fingerprint: Option<String>,
-    /// `clip.json` is not there or cannot be read. Such a clip has no posts.
+    /// `clip.json` is not there or cannot be read. Such a clip has only the posts whose result is
+    /// still open.
     pub is_broken: bool,
+    /// The folder is not there any more; the clip stays until its results are known.
+    pub is_gone: bool,
     pub posts: Vec<Post>,
 }
 
@@ -98,6 +101,8 @@ pub enum Error {
     /// Another video lies in the place of the one that was watched.
     VideoChanged,
     NotConnected,
+    /// The service could not be asked now.
+    Busy,
     /// The text breaks a rule of the service.
     Text(String),
     Server,
@@ -126,6 +131,9 @@ impl Error {
             Self::VideoChanged => {
                 "Video sa medzitým zmenilo. Nič sa nezverejnilo. Pozrite si nové video a potom ho zverejnite."
                     .into()
+            }
+            Self::Busy => {
+                "Služby sa teraz nedá opýtať, či tam video nie je. Skúste to o pár minút znova.".into()
             }
             Self::NotConnected => "Účet nie je pripojený.".into(),
             Self::Text(words) => words.clone(),

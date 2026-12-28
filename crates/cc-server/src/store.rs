@@ -250,10 +250,11 @@ impl Store {
             Ok(done) => {
                 (State::Published, done.link, done.note.map(|n| n.words().into()), done.answer)
             }
-            Err(Failure { is_certain: true, why, answer }) => {
-                (State::Failed, None, Some(why.words().into()), answer)
+            Err(failure) if failure.is_certain() => {
+                let note = failure.why().words().into();
+                (State::Failed, None, Some(note), failure.answer().into())
             }
-            Err(failure) => (State::Unknown, None, None, failure.answer),
+            Err(failure) => (State::Unknown, None, None, failure.answer().into()),
         };
         self.change(of, "server", state.key(), |row| {
             if row.state != from {
@@ -348,6 +349,18 @@ impl Store {
         all.map(|one| known(one).ok_or(api::Error::Server)).collect()
     }
 
+    /// The posts whose result is still open, by clip.
+    ///
+    /// # Errors
+    /// When the database is broken.
+    pub fn open_posts(&self) -> Result<Vec<(String, Service)>, api::Error> {
+        let mut open = self.in_state(State::Publishing)?;
+        open.extend(self.in_state(State::Unknown)?);
+        let mut open: Vec<_> = open.into_iter().map(|(clip, service, _)| (clip, service)).collect();
+        open.sort_unstable();
+        Ok(open)
+    }
+
     /// The oldest first.
     ///
     /// # Errors
@@ -377,7 +390,7 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use cc_publish::Why;
+    use cc_publish::{Services, Settings, Videos};
 
     use super::*;
 
@@ -389,8 +402,20 @@ mod tests {
         Of { clip: "klip", service: Service::Instagram, proposal }
     }
 
+    /// A certain one cannot just be written: it has to happen.
     fn failure(is_certain: bool) -> Failure {
-        Failure { is_certain, why: Why::Unreachable, answer: "HTTP 500".into() }
+        if !is_certain {
+            return Failure::unknown("HTTP 500");
+        }
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("clip.mp4"), "x").unwrap();
+        let video = Videos::default().open(&folder.path().join("clip.mp4")).unwrap();
+        let settings = Settings::all_at("http://127.0.0.1:9");
+        let services = Services::new(None, settings).unwrap();
+        let press = async {
+            services.publish(Service::Youtube, &video, &text("a"), &|_| Ok(())).await.unwrap_err()
+        };
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(press)
     }
 
     fn store() -> (tempfile::TempDir, Store) {

@@ -4,16 +4,22 @@
 //! There is no kind "Short" to ask for: a vertical video of at most three minutes is one,
 //! <https://support.google.com/youtube/answer/15424877>.
 
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use cc_core::Text;
-use reqwest::header::{CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, LOCATION, RANGE};
+use reqwest::header::{CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE};
 use serde_json::json;
 
 use crate::accounts::Google;
-use crate::http::{Answer, LONG, SHORT, Silence, ask, send, with_part};
+use crate::http::{Answer, LONG, SHORT, ask, send};
 use crate::permissions::{self, listed};
-use crate::{Done, Failure, Keep, Look, Note, Publish, Tools, Video, Why, kept, untouched};
+use crate::proof::{Before, Count, Failure, NotOut, Trouble, Why};
+use crate::video::Gate;
+use crate::{Done, Keep, Look, Note, Publish, Tools, Video, kept, untouched};
+
+/// So far apart two counts of the bytes have to be the same.
+const APART: Duration = Duration::from_secs(60);
 
 /// How often it goes on after a break.
 const TRIES: u32 = 6;
@@ -21,20 +27,22 @@ const TRIES: u32 = 6;
 pub struct Youtube<'a> {
     tools: Tools<'a>,
     account: Google,
+    /// The first of the counts that were the same.
+    seen: Mutex<Option<Count>>,
 }
 
 /// What the address of an upload says about it.
 enum HowFar {
     Finished(Answer),
-    Has(u64),
-    Refused(Answer),
-    Silent(String),
+    Has(Count),
+    /// A refusal, a fault, or nothing at all.
+    Else(Trouble),
 }
 
 /// What the token may do. <https://cloud.google.com/docs/authentication/token-types> shows the
 /// question, and <https://developers.google.com/identity/openid-connect/reference> that it may be
 /// a POST, which keeps the token out of the address.
-pub async fn check(tools: Tools<'_>, token: &str) -> Result<(), Failure> {
+pub async fn check(tools: Tools<'_>, token: &str) -> Result<(), Trouble> {
     let at = format!("{}/tokeninfo", tools.settings.google_login);
     let answer = ask(tools.http.post(at).form(&[("access_token", token)])).await?;
     permissions::YOUTUBE.check(&listed(answer.json()["scope"].as_str().unwrap_or_default()))
@@ -45,12 +53,12 @@ impl<'a> Youtube<'a> {
         for secret in [&account.client_secret, &account.refresh_token] {
             tools.secrets.add(secret);
         }
-        Self { tools, account }
+        Self { tools, account, seen: Mutex::default() }
     }
 
     /// Begins an upload. The answer is the address that takes the bytes. Who has it can go on with
     /// the upload, so it is a secret.
-    async fn begin(&self, token: &str, text: &Text, size: u64) -> Result<String, Failure> {
+    async fn begin(&self, token: &str, text: &Text, size: u64) -> Result<String, Trouble> {
         let settings = self.tools.settings;
         let about = json!({
             "snippet": { "title": text.title, "description": text.text },
@@ -69,9 +77,8 @@ impl<'a> Youtube<'a> {
             .header("X-Upload-Content-Type", "video/mp4")
             .json(&about);
         let answer = ask(request).await?;
-        let place = answer.headers.get(LOCATION).and_then(|place| place.to_str().ok());
-        let place =
-            place.ok_or_else(|| Failure::certain(Why::Refused, "no address for the video"))?;
+        let place = answer.header("location");
+        let place = place.ok_or_else(|| Trouble::new(Why::Refused, "no address for the video"))?;
         self.tools.secrets.add(place);
         Ok(place.into())
     }
@@ -86,31 +93,60 @@ impl<'a> Youtube<'a> {
             .header(CONTENT_RANGE, format!("bytes */{size}"));
         match send(request, SHORT).await {
             Ok(answer) if answer.is_good() => HowFar::Finished(answer),
-            Ok(answer) if answer.status == 308 => HowFar::Has(received(&answer)),
-            Ok(answer) if answer.is_broken() => HowFar::Silent(answer.told()),
-            Ok(answer) => HowFar::Refused(answer),
-            Err(silence) => HowFar::Silent(silence.what),
+            Ok(answer) => match Count::read(&answer, size) {
+                Some(count) => HowFar::Has(count),
+                None => HowFar::Else(answer.trouble()),
+            },
+            Err(trouble) => HowFar::Else(trouble),
+        }
+    }
+
+    /// One attempt to send the video from `from` on. The proof comes back when the last piece has
+    /// not left.
+    async fn put(
+        &self,
+        before: Option<Before>,
+        token: &str,
+        place: &str,
+        video: &Video,
+        from: u64,
+    ) -> (Option<Before>, Result<Answer, Trouble>) {
+        let size = video.size();
+        let request = self
+            .tools
+            .http
+            .put(place)
+            .bearer_auth(token)
+            .header(CONTENT_TYPE, "video/mp4")
+            .header(CONTENT_RANGE, format!("bytes {from}-{}/{size}", size - 1));
+        let gate = Gate::new(before);
+        let sent = send(video.put_into(request, from, size - from, &gate), LONG).await;
+        (gate.take_back(), sent)
+    }
+
+    /// The end of a press that has not worked. Without the proof the upload itself is asked.
+    async fn give_up(
+        &self,
+        before: Option<Before>,
+        token: &str,
+        place: &str,
+        trouble: Trouble,
+    ) -> Result<Done, Failure> {
+        match before {
+            Some(before) => Err(before.failure(trouble)),
+            None => self.look(token, place, trouble.answer).await,
         }
     }
 }
 
-/// How many bytes the service has: "Range: bytes=0-999" is a thousand, and no header is none.
-fn received(answer: &Answer) -> u64 {
-    let range = answer.headers.get(RANGE).and_then(|range| range.to_str().ok());
-    let last = range.and_then(|range| range.rsplit('-').next()?.parse::<u64>().ok());
-    last.map_or(0, |last| last + 1)
-}
-
-fn done(answer: &Answer) -> Result<Done, Failure> {
-    let video = answer.json();
-    let status = video["status"]["uploadStatus"].as_str().unwrap_or_default();
-    if matches!(status, "failed" | "rejected") {
-        return Err(Failure::certain(Why::Refused, answer.told()));
+fn done(answer: &Answer) -> Result<Done, NotOut> {
+    if let Some(not_out) = NotOut::youtube(answer) {
+        return Err(not_out);
     }
-    let id = video["id"].as_str();
+    let video = answer.json();
     let is_public = video["status"]["privacyStatus"].as_str().is_none_or(|p| p == "public");
     Ok(Done {
-        link: id.map(|id| format!("https://www.youtube.com/shorts/{id}")),
+        link: video["id"].as_str().map(|id| format!("https://www.youtube.com/shorts/{id}")),
         note: (!is_public).then_some(Note::NotPublic),
         answer: answer.told(),
     })
@@ -124,7 +160,7 @@ impl Publish for Youtube<'_> {
     }
 
     /// <https://developers.google.com/identity/protocols/oauth2/web-server#offline>
-    async fn token(&self) -> Result<String, Failure> {
+    async fn token(&self) -> Result<String, Trouble> {
         let at = format!("{}/token", self.tools.settings.google_login);
         let request = self.tools.http.post(at).form(&[
             ("client_id", &*self.account.client_id),
@@ -132,13 +168,13 @@ impl Publish for Youtube<'_> {
             ("refresh_token", &self.account.refresh_token),
             ("grant_type", "refresh_token"),
         ]);
-        let answer = send(request, SHORT).await.map_err(Silence::failure)?;
+        let answer = send(request, SHORT).await?;
         if answer.is_broken() {
-            return Err(answer.failure());
+            return Err(answer.trouble());
         }
         let told = answer.json();
         let token = told["access_token"].as_str().filter(|_| answer.is_good());
-        let token = token.ok_or_else(|| Failure::certain(Why::Login, answer.told()))?;
+        let token = token.ok_or_else(|| Trouble::new(Why::Login, answer.told()))?;
         self.tools.secrets.add(token);
         check(self.tools, token).await?;
         Ok(token.into())
@@ -146,79 +182,69 @@ impl Publish for Youtube<'_> {
 
     async fn publish(
         &self,
+        before: Before,
         token: &str,
         video: &Video,
         text: &Text,
         keep: Keep<'_>,
     ) -> Result<Done, Failure> {
         let size = video.size();
-        let place = self.begin(token, text, size).await?;
-        // The last byte puts it out.
-        kept(keep, &format!("{size} {place}"))?;
-        untouched(video)?;
+        let begun = async {
+            let address = self.begin(token, text, size).await?;
+            // The last byte puts it out.
+            let place = format!("{size} {address}");
+            kept(keep, &place)?;
+            Ok((address, place))
+        };
+        let (address, place) = match begun.await {
+            Ok(begun) => begun,
+            Err(trouble) => return Err(before.failure(trouble)),
+        };
 
+        let mut before = Some(before);
         let mut from = 0;
-        // Whether all the bytes may have arrived with nobody telling us.
-        let mut may_be_out = false;
-        let mut last = String::new();
+        let mut last = Trouble::new(Why::Unreachable, "");
         for attempt in 0..TRIES {
             if attempt > 0 {
                 let wait = self.tools.settings.wait(Duration::from_secs(2));
                 tokio::time::sleep(wait * 2_u32.pow(attempt - 1)).await;
-                match self.how_far(token, &place, size).await {
-                    HowFar::Finished(answer) => return done(&answer),
-                    // With every byte there it may be out any moment, and there is nothing left to
-                    // send: only to ask again.
-                    HowFar::Has(bytes) if bytes >= size => {
-                        may_be_out = true;
-                        last = "it has every byte".into();
+                match self.how_far(token, &address, size).await {
+                    HowFar::Finished(answer) => return Ok(done(&answer)?),
+                    // There is nothing left to send: only to ask again. And if it says so although our
+                    // last piece is still here, the proof is worth nothing.
+                    HowFar::Has(count) if count.is_whole() => {
+                        before = None;
+                        last = Trouble::new(Why::Unreachable, "it has every byte");
                         continue;
                     }
-                    HowFar::Has(bytes) => {
-                        from = bytes;
-                        may_be_out = false;
-                    }
-                    HowFar::Silent(what) => {
-                        last = what;
+                    HowFar::Has(count) => from = count.bytes(),
+                    HowFar::Else(trouble) if trouble.why == Why::Unreachable => {
+                        last = trouble;
                         continue;
                     }
                     // Also 404, an upload that is over: it may have been finished before.
-                    HowFar::Refused(answer) => {
-                        return Err(Failure { is_certain: !may_be_out, ..answer.failure() });
+                    HowFar::Else(trouble) => {
+                        return self.give_up(before, token, &place, trouble).await;
                     }
                 }
             }
-            let request = self
-                .tools
-                .http
-                .put(&place)
-                .bearer_auth(token)
-                .header(CONTENT_TYPE, "video/mp4")
-                .header(CONTENT_RANGE, format!("bytes {from}-{}/{size}", size - 1));
-            match send(with_part(request, video, from, size - from), LONG).await {
-                Ok(answer) if answer.is_good() => return done(&answer),
-                Ok(answer) if answer.status == 308 => {
-                    may_be_out = received(&answer) >= size;
-                    last = answer.told();
-                }
-                Ok(answer) if answer.is_broken() => {
-                    may_be_out = true;
-                    last = answer.told();
-                }
-                Ok(answer) => return Err(answer.failure()),
-                Err(silence) => {
-                    may_be_out |= !silence.is_unsent;
-                    last = silence.what;
-                }
+            if let Err(trouble) = untouched(video) {
+                return self.give_up(before, token, &place, trouble).await;
             }
-            let last = self.tools.secrets.clean(&last);
+            let (still, sent) = self.put(before.take(), token, &address, video, from).await;
+            before = still;
+            last = match sent {
+                Ok(answer) if answer.is_good() => return Ok(done(&answer)?),
+                Ok(answer) if answer.status() == 308 || answer.is_broken() => answer.trouble(),
+                Ok(answer) => {
+                    return self.give_up(before, token, &place, answer.trouble()).await;
+                }
+                Err(trouble) => trouble,
+            };
+            let last = self.tools.secrets.clean(&last.answer);
             tracing::warn!(attempt, last, "the upload to YouTube broke off");
         }
-        if may_be_out {
-            Err(Failure::unknown(last))
-        } else {
-            Err(Failure::certain(Why::Unreachable, last))
-        }
+        self.give_up(before, token, &place, last).await
     }
 
     async fn look_once(&self, token: &str, place: &str) -> Look {
@@ -227,15 +253,23 @@ impl Publish for Youtube<'_> {
             return Look::Open("the address of the upload is not known".into());
         };
         self.tools.secrets.add(at);
-        match self.how_far(token, at, size).await {
-            HowFar::Finished(answer) => done(&answer).map_or_else(Look::Not, Look::Out),
-            HowFar::Has(bytes) if bytes < size => Look::Not(Failure::certain(
-                Why::Unreachable,
-                format!("{bytes} of {size} bytes came"),
-            )),
-            HowFar::Has(_) => Look::Open("it has every byte".into()),
-            HowFar::Refused(answer) => Look::Open(answer.told()),
-            HowFar::Silent(what) => Look::Open(what),
+        let count = match self.how_far(token, at, size).await {
+            HowFar::Finished(answer) => return done(&answer).map_or_else(Look::Not, Look::Out),
+            HowFar::Has(count) => count,
+            HowFar::Else(trouble) => return Look::Open(trouble.answer),
+        };
+        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        let apart = self.tools.settings.wait(APART);
+        if let Some(first) = &*seen
+            && let Some(not_out) = NotOut::youtube_stands_still(first, &count, apart)
+        {
+            return Look::Not(not_out);
         }
+        let told = format!("{} of {size} bytes", count.bytes());
+        // The first of those that are the same stays, so that the time runs from it.
+        if !seen.as_ref().is_some_and(|first| first.is_as(&count)) {
+            *seen = Some(count);
+        }
+        Look::Open(told)
     }
 }
