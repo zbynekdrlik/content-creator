@@ -234,12 +234,14 @@ impl Returned {
     #[must_use]
     pub const fn words(self) -> &'static str {
         match self {
-            Self::Connected => "YouTube je pripojený.",
+            Self::Connected => {
+                "YouTube je pripojený. Po prvom videu si v YouTube Studiu overte, či je na správnom kanáli. Ak nie je, napíšte to do pripomienky pod videom."
+            }
             Self::Denied => {
                 "YouTube nie je pripojený: na stránke Google ste nahrávanie nepovolili. Môžete to skúsiť znova."
             }
             Self::NoTry => {
-                "Toto pripojenie už neplatí: trvalo dlhšie ako 15 minút, už sa použilo alebo ho začal niekto iný. Ak YouTube ešte nie je pripojený, stlačte „Pripojiť YouTube“ znova."
+                "Toto pripojenie už neplatí: trvalo dlhšie ako 15 minút, už sa použilo, začalo sa novšie alebo ho začal niekto iný. Ak YouTube ešte nie je pripojený, stlačte „Pripojiť YouTube“ znova."
             }
             Self::Already => "YouTube už je pripojený a funguje, preto sa nič nezmenilo.",
             Self::TooMuch => {

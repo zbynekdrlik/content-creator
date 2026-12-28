@@ -27,6 +27,8 @@ pub enum Why {
     TooMuch,
     /// The login may not publish.
     TooLittle,
+    /// The Google account has no channel on YouTube.
+    NoChannel,
     /// The service does not want it.
     Refused,
     /// No answer, or one that makes no sense.
@@ -47,6 +49,9 @@ impl Why {
             }
             Self::TooLittle => {
                 "Pripojeniu účtu chýba povolenie na nahrávanie. Účet treba pripojiť znova."
+            }
+            Self::NoChannel => {
+                "Pripojený účet Google nemá na YouTube kanál. Zrušte mu prístup na myaccount.google.com/connections a pripojte ten, ktorý kanál má."
             }
             Self::Refused => "Služba video odmietla.",
             Self::Unreachable => "Služba neodpovedala.",

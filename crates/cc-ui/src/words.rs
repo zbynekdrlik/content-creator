@@ -73,7 +73,7 @@ pub fn connect(account: Option<&str>) -> String {
         None => "kanál, na ktorý sa budú klipy nahrávať".into(),
     };
     format!(
-        "Tlačidlo otvorí stránku Google. Vyberte na nej {channel}. Povolíte tým iba nahrávanie nových videí: staré sa cez toto pripojenie nedajú zmeniť ani zmazať."
+        "Tlačidlo otvorí stránku Google. Vyberte na nej {channel}. Povolenie je iba na nahrávanie, videá sa ním nedajú zmazať. Nástroj staré videá nemení."
     )
 }
 
