@@ -24,7 +24,8 @@ use std::path::PathBuf;
 use std::sync::PoisonError;
 use std::time::{Duration, SystemTime};
 
-use cc_core::{Service, Text, api::Connection};
+use cc_core::api::{Connection, Visibility};
+use cc_core::{Service, Text};
 use tokio::sync::Mutex;
 
 use accounts::Accounts;
@@ -59,7 +60,7 @@ impl Note {
     pub const fn words(&self) -> &'static str {
         match self {
             Self::NotPublic => {
-                "Video je na YouTube, ale nie je verejné. Viditeľnosť zmeníte v YouTube Studiu."
+                "Video je na YouTube, ale nie je verejné. Treba ho ešte zverejniť v YouTube Studiu."
             }
             Self::NoCaption => {
                 "Video je na Instagrame, ale bez popisu. Doplňte ho v aplikácii Instagram."
@@ -69,6 +70,17 @@ impl Note {
             }
         }
     }
+}
+
+/// Why an account was not connected from the page.
+#[derive(Debug)]
+pub enum NotConnected {
+    /// It is connected and works.
+    Already,
+    /// There is no login, or not one that we take.
+    Login(Trouble),
+    /// The login could not be written down.
+    File(std::io::Error),
 }
 
 /// What one question about a video that may be out has found.
@@ -252,6 +264,8 @@ pub struct Services {
     busy: [Mutex<()>; 4],
     /// The logins that were refused for their permissions, by the time they were written.
     refused: std::sync::Mutex<BTreeMap<Service, (Option<SystemTime>, Why)>>,
+    /// The logins that do not count any more at the service itself, the same way.
+    over: std::sync::Mutex<BTreeMap<Service, SystemTime>>,
 }
 
 /// Makes the client of a service from its login and runs `$run` with it.
@@ -296,7 +310,96 @@ impl Services {
             http: client()?,
             busy: Default::default(),
             refused: Default::default(),
+            over: Default::default(),
         })
+    }
+
+    /// Who sees what goes out.
+    #[must_use]
+    pub fn visibility(&self, service: Service) -> Visibility {
+        match (service, &*self.settings.youtube_privacy) {
+            (Service::Youtube, "private") => Visibility::Private,
+            (Service::Youtube, "unlisted") => Visibility::Unlisted,
+            _ => Visibility::Public,
+        }
+    }
+
+    /// Whether a new login harms nobody: there is none, or the one that is there was refused or is
+    /// over. Of a file that cannot be read nobody knows that.
+    fn is_free(&self, service: Service) -> bool {
+        let Some(written) = self.accounts.written(service) else { return true };
+        let refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
+        let over = self.over.lock().unwrap_or_else(PoisonError::into_inner);
+        refused.get(&service).is_some_and(|(at, _)| *at == Some(written))
+            || over.get(&service) == Some(&written)
+    }
+
+    /// Whether the account can be connected from the page. Only YouTube, and only with the
+    /// application at Google.
+    #[must_use]
+    pub fn can_connect(&self, service: Service) -> bool {
+        let folder = self.accounts.folder().filter(|_| service == Service::Youtube);
+        folder.is_some_and(|folder| google_login::application(folder).is_ok())
+            && self.is_free(service)
+    }
+
+    /// Whether `note`, the words about an old press, asks for a login that is there by now.
+    #[must_use]
+    pub fn is_mended(&self, service: Service, note: &str) -> bool {
+        let about_login = [Why::Login, Why::TooMuch, Why::TooLittle];
+        // Only of YouTube is it known when a login is over.
+        service == Service::Youtube
+            && about_login.iter().any(|why| why.words() == note)
+            && self.connection(service) == Connection::Ready
+            && !self.is_free(service)
+    }
+
+    /// One try to connect YouTube; `redirect` is where Google sends the person afterwards.
+    ///
+    /// # Errors
+    /// When the account works, or there is no application at Google.
+    pub async fn begin_connect(&self, redirect: String) -> Result<GoogleLogin, NotConnected> {
+        let _alone = self.alone_to_connect().await?;
+        let folder = self.accounts.folder().unwrap_or(std::path::Path::new(""));
+        GoogleLogin::new(folder, redirect, self.settings.clone())
+            .map_err(|error| NotConnected::File(std::io::Error::other(error)))
+    }
+
+    /// Ends a try with what Google has sent the person back with. A login that works is not
+    /// replaced, also when it came there since the try began.
+    ///
+    /// # Errors
+    /// Nothing is written then.
+    pub async fn connect(
+        &self,
+        login: &GoogleLogin,
+        state: &str,
+        code: &str,
+    ) -> Result<(), NotConnected> {
+        let _alone = self.alone_to_connect().await?;
+        let written = self.accounts.written(Service::Youtube);
+        let account = login.obtain(state, code).await.map_err(NotConnected::Login)?;
+        // The command `connect-youtube` may have been quicker.
+        if self.accounts.written(Service::Youtube) != written {
+            return Err(NotConnected::Already);
+        }
+        self.accounts.keep(Service::Youtube, &account).map_err(NotConnected::File)
+    }
+
+    /// As long as this is held nobody else connects YouTube. Google is asked about the login that is
+    /// there: it may have come back to life.
+    async fn alone_to_connect(&self) -> Result<tokio::sync::MutexGuard<'_, ()>, NotConnected> {
+        let service = Service::Youtube;
+        // Before the lock: while a video goes out, which takes long, the login works.
+        if !self.is_free(service) {
+            return Err(NotConnected::Already);
+        }
+        let alone = self.busy[service as usize].lock().await;
+        let is_there = self.accounts.written(service).is_some();
+        if is_there && self.check_alone(service).await.is_ok() || !self.is_free(service) {
+            return Err(NotConnected::Already);
+        }
+        Ok(alone)
     }
 
     /// How it stands with the account.
@@ -332,7 +435,13 @@ impl Services {
     /// # Errors
     /// When the login is not to be used.
     pub async fn check(&self, service: Service) -> Result<(), Trouble> {
-        let (_alone, secrets) = (self.busy[service as usize].lock().await, Secrets::default());
+        let _alone = self.busy[service as usize].lock().await;
+        self.check_alone(service).await
+    }
+
+    /// The same for whoever holds the service already.
+    async fn check_alone(&self, service: Service) -> Result<(), Trouble> {
+        let secrets = Secrets::default();
         let tools = self.tools(&secrets);
         let check = async {
             self.usable(service)?;
@@ -424,7 +533,11 @@ impl Services {
     async fn token(&self, service: Service, client: &impl Publish) -> Result<String, Trouble> {
         let token = client.token().await;
         let mut refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut over = self.over.lock().unwrap_or_else(PoisonError::into_inner);
         match &token {
+            Err(trouble) if trouble.is_over => {
+                over.insert(service, client.written());
+            }
             Err(trouble) if matches!(trouble.why, Why::TooMuch | Why::TooLittle) => {
                 // Of the login that was asked about: another one may lie there by now.
                 refused.insert(service, (Some(client.written()), trouble.why));
@@ -433,6 +546,7 @@ impl Services {
             Err(_) => {}
             Ok(_) => {
                 refused.remove(&service);
+                over.remove(&service);
             }
         }
         token

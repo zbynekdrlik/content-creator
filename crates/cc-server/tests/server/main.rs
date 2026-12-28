@@ -2,6 +2,7 @@
 
 mod access;
 mod clips;
+mod connect;
 mod notes;
 mod publish;
 mod rig;

@@ -84,11 +84,26 @@ pub enum Connection {
     ByHand,
 }
 
+/// Who sees a video when it is out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Visibility {
+    #[default]
+    Public,
+    /// Whoever has the link.
+    Unlisted,
+    Private,
+}
+
 /// A clip on one service.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Post {
     pub service: Service,
     pub connection: Connection,
+    /// The account can be connected on the page: there is none, or its login is not to be used.
+    pub can_connect: bool,
+    /// Of a video that goes out now.
+    pub visibility: Visibility,
     /// The address of the account where the clip goes.
     pub account: Option<String>,
     pub state: State,
@@ -146,6 +161,103 @@ pub struct TakeBack {
     pub attempt: i64,
 }
 
+/// `POST /api/connect/youtube`
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Connect {
+    /// The clip whose page the person comes back to.
+    pub clip: String,
+}
+
+/// Where the person says yes, at the service itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Consent {
+    pub address: String,
+}
+
+/// What came of a try to connect YouTube. The server leads the person back to the page with its key
+/// as `?youtube=` in the address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Returned {
+    Connected,
+    /// The person has said no.
+    Denied,
+    /// The try is over, was used already, or is of somebody else.
+    NoTry,
+    /// The account was connected meanwhile and works.
+    Already,
+    TooMuch,
+    TooLittle,
+    /// Google has not given a login.
+    Failed,
+    /// The login could not be written down.
+    NotKept,
+}
+
+impl Returned {
+    pub const ALL: [Self; 8] = [
+        Self::Connected,
+        Self::Denied,
+        Self::NoTry,
+        Self::Already,
+        Self::TooMuch,
+        Self::TooLittle,
+        Self::Failed,
+        Self::NotKept,
+    ];
+
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Connected => "connected",
+            Self::Denied => "denied",
+            Self::NoTry => "no-try",
+            Self::Already => "already",
+            Self::TooMuch => "too-much",
+            Self::TooLittle => "too-little",
+            Self::Failed => "failed",
+            Self::NotKept => "not-kept",
+        }
+    }
+
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|one| one.key() == key)
+    }
+
+    /// Whether the account is connected now.
+    #[must_use]
+    pub const fn is_good(self) -> bool {
+        matches!(self, Self::Connected | Self::Already)
+    }
+
+    /// For the person at the page.
+    #[must_use]
+    pub const fn words(self) -> &'static str {
+        match self {
+            Self::Connected => "YouTube je pripojený.",
+            Self::Denied => {
+                "YouTube nie je pripojený: na stránke Google ste nahrávanie nepovolili. Môžete to skúsiť znova."
+            }
+            Self::NoTry => {
+                "Toto pripojenie už neplatí: trvalo dlhšie ako 15 minút, už sa použilo alebo ho začal niekto iný. Ak YouTube ešte nie je pripojený, stlačte „Pripojiť YouTube“ znova."
+            }
+            Self::Already => "YouTube už je pripojený a funguje, preto sa nič nezmenilo.",
+            Self::TooMuch => {
+                "YouTube nie je pripojený: povolenie by dovolilo viac než len nahrávať videá, preto sme ho neprijali. Skúste to znova a povoľte iba nahrávanie."
+            }
+            Self::TooLittle => {
+                "YouTube nie je pripojený: chýba povolenie nahrávať videá. Skúste to znova a povoľte ho."
+            }
+            Self::Failed => {
+                "YouTube nie je pripojený: Google pripojenie nedokončil. Skúste to o chvíľu znova."
+            }
+            Self::NotKept => {
+                "YouTube nie je pripojený: prihlásenie sa na serveri nepodarilo uložiť. Musí sa na to pozrieť technik."
+            }
+        }
+    }
+}
+
 /// Why the server did not do it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "why", content = "what", rename_all = "lowercase")]
@@ -160,6 +272,8 @@ pub enum Error {
     /// Another video lies in the place of the one that was watched.
     VideoChanged,
     NotConnected,
+    /// The account works, and nobody replaces such a one from the page.
+    AlreadyConnected,
     /// The service has not said yet whether the video is there; it is being asked.
     Busy,
     /// It has not answered for long, and the person has to know that before deciding.
@@ -206,8 +320,24 @@ impl Error {
                 "Služba neodpovedá, či tam video je. Pozrite sa na účet ešte raz a potom rozhodnite.".into()
             }
             Self::NotConnected => "Účet nie je pripojený.".into(),
+            Self::AlreadyConnected => "Účet už je pripojený a funguje.".into(),
             Self::Text(words) => words.clone(),
             Self::Server => "Na serveri nastala chyba. Skúste to o chvíľu znova.".into(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_came_of_a_try_finds_its_way_through_an_address() {
+        for one in Returned::ALL {
+            assert_eq!(Returned::from_key(one.key()), Some(one));
+            // Only one that is connected is called so.
+            assert_eq!(one.words().contains("nie je pripojený"), !one.is_good(), "{one:?}");
+        }
+        assert_eq!(Returned::from_key("else"), None);
     }
 }

@@ -72,6 +72,13 @@ pub async fn press(
     give(Request::post(&at), &api::Press { seen, fingerprint }).await
 }
 
+/// The address where the person lets us upload to YouTube.
+pub async fn connect(slug: &str) -> Answer<String> {
+    let request = Request::post("/api/connect/youtube");
+    let answer = give::<api::Consent>(request, &api::Connect { clip: slug.into() }).await;
+    answer.map(|consent| consent.address)
+}
+
 /// `attempt` is the one that the person was shown.
 pub async fn take_back(slug: &str, service: Service, attempt: i64) -> Answer<api::Clip> {
     let at = format!("{}/take-back", post(slug, service));

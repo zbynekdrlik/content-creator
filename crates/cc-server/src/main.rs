@@ -73,6 +73,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         store,
         services,
         config.addresses,
+        config.address,
         config.look_after,
     );
     app.begin()?;

@@ -14,6 +14,8 @@ pub const VIDEO: &[u8] = b"0123456789";
 pub const FINGERPRINT: &str = "84d89877f0d4041efb6bf91a16f0248f2fd573e6af05c19f96bedb9f882f7882";
 pub const CLIP: &str = "prvy-klip";
 pub const ADDRESS: &str = "https://example.org/nasa-stranka";
+/// Where the page is for people.
+pub const PAGE: &str = "https://klipy.example";
 
 pub struct Rig {
     pub fake: Fake,
@@ -78,12 +80,25 @@ impl Rig {
         folder: TempDir,
         look_after: Duration,
     ) -> Self {
+        Self::at(Some(PAGE), door, fake, settings, folder, look_after).await
+    }
+
+    /// `address` is the public one of the page.
+    pub async fn at(
+        address: Option<&str>,
+        door: Door,
+        fake: Fake,
+        settings: Settings,
+        folder: TempDir,
+        look_after: Duration,
+    ) -> Self {
         let at = folder.path();
         let services = Services::new(Some(at.join("accounts")), settings.clone()).unwrap();
+        let address = address.map(ToOwned::to_owned);
         let addresses = [(Service::Facebook, ADDRESS.to_owned())].into();
         let store = Store::open(&at.join("data")).unwrap();
         let clips = Clips::new(at.join("clips"));
-        let app = App::new(door, clips, store, services, addresses, look_after);
+        let app = App::new(door, clips, store, services, addresses, address, look_after);
         let base = listen(app.clone().router(&at.join("page"))).await;
         Self { fake, base, http: Client::new(), app, settings, folder }
     }

@@ -128,6 +128,8 @@ struct Upload {
     size: usize,
     chunk: usize,
     bytes: Vec<u8>,
+    /// Who may see it on YouTube.
+    privacy: String,
     is_out: bool,
     looks: usize,
     presses: usize,
@@ -142,8 +144,8 @@ struct Inner {
     logins: usize,
     /// Every call, as "GET /graph/{node}".
     calls: Vec<String>,
-    /// What Google was asked at the consent: the challenge.
-    challenge: String,
+    /// What Google was asked at the consent: the challenge, and where the person goes back to.
+    consent: (String, String),
 }
 
 #[derive(Clone, Default)]
@@ -153,6 +155,13 @@ const TOKEN: &str = "fake-access";
 const APP: &str = "fake-app";
 const APP_WORD: &str = "fake-app-word";
 const ACCOUNT: &str = "1789";
+
+/// A login to YouTube that may do more than publish; [`Mode::TooMuch`] makes every login so.
+pub const WIDE_LOGIN: &str = "fake-refresh-wide";
+/// Its token.
+const WIDE: &str = "fake-access-wide";
+/// More than `youtube.upload`.
+const YOUTUBE_MORE: &str = "https://www.googleapis.com/auth/youtube.force-ssl";
 
 /// The login that is given the `number`th time.
 fn login(number: usize) -> String {
@@ -373,18 +382,21 @@ async fn google_consent(
     if !is_right {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    fake.inner().challenge = get("code_challenge").into();
-    let to = format!("{}?state={}&code=fake-code", get("redirect_uri"), get("state"));
+    fake.inner().consent = (get("code_challenge").into(), get("redirect_uri").into());
+    // The person says no.
+    let is_no = fake.mode("google").await == Mode::Refuse;
+    let said = if is_no { "error=access_denied" } else { "code=fake-code&scope=x" };
+    let to = format!("{}?state={}&{said}", get("redirect_uri"), get("state"));
     (StatusCode::FOUND, [(header::LOCATION, to)]).into_response()
 }
 
 fn google_code(fake: &Fake, form: &BTreeMap<String, String>) -> Response {
     let get = |name: &str| form.get(name).map(String::as_str).unwrap_or_default();
     let hash = digest(&SHA256, get("code_verifier").as_bytes());
+    let asked = (BASE64_URL_SAFE_NO_PAD.encode(hash), get("redirect_uri").to_owned());
     let is_right = get("code") == "fake-code"
         && get("client_secret") == APP_WORD
-        && get("redirect_uri").starts_with("http")
-        && BASE64_URL_SAFE_NO_PAD.encode(hash) == fake.inner().challenge;
+        && asked == fake.inner().consent;
     if !is_right {
         return refusal(StatusCode::BAD_REQUEST, json!({ "error": "invalid_grant" }));
     }
@@ -395,16 +407,17 @@ fn google_code(fake: &Fake, form: &BTreeMap<String, String>) -> Response {
 const YOUTUBE_UPLOAD: &str = "https://www.googleapis.com/auth/youtube.upload";
 
 async fn google_told(State(fake): State<Fake>, Form(form): Fields) -> Response {
-    if form.get("access_token").is_none_or(|token| token != TOKEN) {
+    let token = form.get("access_token").map(String::as_str).unwrap_or_default();
+    if ![TOKEN, WIDE].contains(&token) {
         return refusal(StatusCode::BAD_REQUEST, json!({ "error": "invalid_token" }));
     }
     if fake.mode("youtube").await == Mode::NoScopes {
         return Json(json!({ "expires_in": "3568" })).into_response();
     }
-    let more = " https://www.googleapis.com/auth/youtube.force-ssl";
-    let more = if fake.mode("youtube").await.is_too_much() { more } else { "" };
-    Json(json!({ "scope": format!("{YOUTUBE_UPLOAD}{more}"), "expires_in": "3568" }))
-        .into_response()
+    let is_more = fake.mode("youtube").await.is_too_much() || token == WIDE;
+    let scope =
+        if is_more { [YOUTUBE_UPLOAD, YOUTUBE_MORE].join(" ") } else { YOUTUBE_UPLOAD.into() };
+    Json(json!({ "scope": scope, "expires_in": "3568" })).into_response()
 }
 
 /// Instagram and Facebook have the same token here, so it may what both need, by their modes.
@@ -440,7 +453,8 @@ async fn google_login(State(fake): State<Fake>, Form(form): Fields) -> Response 
     if form.get("grant_type").is_some_and(|grant| grant == "authorization_code") {
         return google_code(&fake, &form);
     }
-    let is_known = form.get("refresh_token").is_some_and(|token| *token == login(0));
+    let is_wide = form.get("refresh_token").is_some_and(|token| token == WIDE_LOGIN);
+    let is_known = is_wide || form.get("refresh_token").is_some_and(|token| *token == login(0));
     if fake.mode("youtube").await == Mode::LoggedOut || !is_known || !is_refresh(&form, "client_id")
     {
         return refusal(
@@ -448,7 +462,8 @@ async fn google_login(State(fake): State<Fake>, Form(form): Fields) -> Response 
             json!({ "error": "invalid_grant", "about": form }),
         );
     }
-    Json(json!({ "access_token": TOKEN, "expires_in": 3599, "token_type": "Bearer" }))
+    let token = if is_wide { WIDE } else { TOKEN };
+    Json(json!({ "access_token": token, "expires_in": 3599, "token_type": "Bearer" }))
         .into_response()
 }
 
@@ -462,10 +477,11 @@ async fn youtube_begin(
         return refusal(StatusCode::UNAUTHORIZED, json!({ "error": { "code": 401 } }));
     }
     let size = text_of(&headers, "x-upload-content-length").parse().unwrap_or(0);
+    let privacy = about["status"]["privacyStatus"].as_str().unwrap_or_default();
     let is_right = query.get("uploadType").is_some_and(|kind| kind == "resumable")
         && query.get("part").is_some_and(|part| part == "snippet,status")
         && text_of(&headers, "x-upload-content-type") == "video/mp4"
-        && about["status"]["privacyStatus"] == "public"
+        && ["public", "unlisted", "private"].contains(&privacy)
         && size > 0;
     if !is_right || fake.mode("youtube").await == Mode::Refuse {
         return refusal(
@@ -475,7 +491,8 @@ async fn youtube_begin(
     }
     let title = about["snippet"]["title"].as_str().unwrap_or_default().into();
     let text = about["snippet"]["description"].as_str().unwrap_or_default().into();
-    let id = fake.begin(Upload { title, text, size, ..Upload::default() });
+    let privacy = privacy.into();
+    let id = fake.begin(Upload { title, text, size, privacy, ..Upload::default() });
     let host = text_of(&headers, "host");
     [(header::LOCATION, format!("http://{host}/youtube/session/{id}"))].into_response()
 }
@@ -498,6 +515,7 @@ async fn youtube_bytes(
     let Some((there, size, is_out)) = fake.how_far(id) else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    let privacy = fake.inner().uploads.get(id).map_or(String::new(), |u| u.privacy.clone());
     let mode = fake.mode("youtube").await;
     let resume = |there: usize| {
         let mut answer = StatusCode::PERMANENT_REDIRECT.into_response();
@@ -516,7 +534,7 @@ async fn youtube_bytes(
                 tokio::time::sleep(Duration::from_secs(12)).await;
                 resume(there)
             }
-            _ if is_out => youtube_video(id, "public"),
+            _ if is_out => youtube_video(id, &privacy),
             _ => resume(there),
         };
     }
@@ -533,7 +551,7 @@ async fn youtube_bytes(
         Mode::Lost | Mode::LostButTold => hang_up(),
         Mode::Whole | Mode::WholeAndLost => resume(size),
         Mode::Partly => youtube_video(id, "private"),
-        _ => youtube_video(id, "public"),
+        _ => youtube_video(id, &privacy),
     }
 }
 
