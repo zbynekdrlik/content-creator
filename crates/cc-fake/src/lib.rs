@@ -58,6 +58,8 @@ pub enum Mode {
     Whole,
     /// YouTube has every byte and says only 308, for ever.
     WholeAndLost,
+    /// The same, and it takes twelve seconds to say so. Not in `ALL`, for the sake of time.
+    SlowLook,
 }
 
 impl Mode {
@@ -104,6 +106,7 @@ impl Mode {
             "error-and-lost" => Self::ErrorAndLost,
             "whole" => Self::Whole,
             "whole-and-lost" => Self::WholeAndLost,
+            "slow-look" => Self::SlowLook,
             _ => return None,
         })
     }
@@ -509,6 +512,10 @@ async fn youtube_bytes(
         return match mode {
             Mode::Lost => StatusCode::SERVICE_UNAVAILABLE.into_response(),
             Mode::WholeAndLost => resume(there),
+            Mode::SlowLook => {
+                tokio::time::sleep(Duration::from_secs(12)).await;
+                resume(there)
+            }
             _ if is_out => youtube_video(id, "public"),
             _ => resume(there),
         };

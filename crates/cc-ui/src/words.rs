@@ -33,6 +33,10 @@ pub fn meaning(service: Service, state: State) -> Option<String> {
     })
 }
 
+/// When the service leaves it to the person.
+pub const DOES_NOT_KNOW: &str =
+    "Služba odpovedala, ale nevie, či tam video je. Ak ste sa pozreli na účet, môžete rozhodnúť.";
+
 /// When the person has to decide without the service.
 pub const SILENT: &str = "Služba nám neodpovedala, či tam video je. Pozrite sa na účet ešte raz. Ak tam video nie je, potvrďte to a budete ho môcť zverejniť znova. Ak by sa predsa len objavilo neskôr, vyšlo by dvakrát.";
 

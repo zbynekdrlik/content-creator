@@ -61,6 +61,9 @@ pub struct Post {
     pub wait: u32,
     /// Which press this is about. Whoever decides about it says it back.
     pub attempt: i64,
+    /// The service has just answered that it does not know whether the video is there, so a person may
+    /// decide.
+    pub does_not_know: bool,
     /// The service was asked whether the video is there and has not answered for so long that a
     /// person may decide without it.
     pub is_silent: bool,

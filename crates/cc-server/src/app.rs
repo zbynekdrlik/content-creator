@@ -150,10 +150,11 @@ impl App {
     }
 
     /// Writes a result down, and tries it for as long as the server lives. Until then nobody may
-    /// take it for one that is not known. After that the next start asks the service.
-    async fn record(&self, attempt: &Attempt, from: Late, result: Result<Done, Failure>) {
+    /// take it for one that is not known. After that the next start asks the service. Says whether it
+    /// is written: not when somebody has decided meanwhile.
+    async fn record(&self, attempt: &Attempt, from: Late, result: Result<Done, Failure>) -> bool {
         let mut pause = Duration::from_millis(100);
-        loop {
+        let is_written = loop {
             let (app, about, result) = (self.clone(), attempt.clone(), result.clone());
             // The database may keep us waiting, and that belongs to a thread that may wait.
             let written = tokio::task::spawn_blocking(move || match from {
@@ -161,20 +162,21 @@ impl App {
                 Late::Look => app.0.store.settle(&about, result),
             });
             match written.await {
-                Ok(Ok(_)) => break,
+                Ok(Ok(_)) => break true,
                 Ok(Err(api::Error::Server)) | Err(_) => {
                     tracing::error!(?attempt, "the result is not written yet");
                 }
                 // It was decided meanwhile, or there is a newer attempt.
                 Ok(Err(error)) => {
                     tracing::warn!(?attempt, ?error, "the result came too late");
-                    break;
+                    break false;
                 }
             }
             tokio::time::sleep(pause).await;
             pause = (pause * 2).min(AGAIN);
-        }
+        };
         self.tell(&attempt.clip);
+        is_written
     }
 
     /// How long a service may be silent before a person decides without it: a third of the time after
@@ -189,19 +191,24 @@ impl App {
     /// it: what it says is written down, also when the page is closed.
     async fn keep_asking(self, attempt: Attempt, place: String, asking: Asking) {
         loop {
-            let before = asking.now().since;
-            asking.since(before.or_else(|| Some(Instant::now())));
+            let (before, begun) = (asking.now().since, Instant::now());
+            asking.since(before.or(Some(begun)));
             match self.0.services.look_now(attempt.service, &place).await {
                 None => {
                     asking.since(before);
                     tokio::time::sleep(BUSY).await;
+                    asking.was_busy(begun.elapsed());
                 }
                 Some(Said::Sure(result)) => {
                     asking.stage(Stage::Writing);
-                    self.record(&attempt, Late::Look, result).await;
-                    return asking.stage(Stage::Settled);
+                    let is_written = self.record(&attempt, Late::Look, result).await;
+                    return asking.stage(if is_written { Stage::Settled } else { Stage::TooLate });
                 }
-                Some(Said::Open) => return asking.stage(Stage::Open),
+                Some(Said::Open) => {
+                    asking.stage(Stage::Open);
+                    // Whoever has waited may be gone from here, but not from the page.
+                    return self.tell(&attempt.clip);
+                }
                 Some(Said::Silent) if asking.now().is_silent(self.silence()) => {
                     asking.stage(Stage::Silent);
                     // The page says it now.
@@ -299,6 +306,7 @@ impl App {
             account: self.0.addresses.get(&of.service).cloned(),
             wait: row.wait(self.0.look_after),
             attempt: row.attempt,
+            does_not_know: ask.is_some_and(|ask| ask.does_not_know()),
             is_silent: ask.is_some_and(|ask| ask.is_silent(self.silence())),
             state: row.state,
             text: row.text,
