@@ -147,6 +147,7 @@ test('a clip whose folder is gone can still be decided', async ({ page, clip }) 
   await expect(page.getByRole('region')).toHaveCount(1);
   await card.getByRole('button', { name: 'Video tam je', exact: true }).click();
   await expect(card.getByText('Zverejnené', { exact: true })).toBeVisible();
+  await expect(page.getByText('Treba ešte rozhodnúť')).toBeHidden();
   // A mistake can be taken back here too.
   await card.getByRole('button', { name: 'To bol omyl' }).click();
   await expect(card.getByText('Treba skontrolovať')).toBeVisible();
@@ -167,4 +168,21 @@ test('when the service does not answer, the person is told and decides', async (
   await expect(card.getByText('Čaká na zverejnenie')).toBeVisible();
   await page.reload();
   await expect(card.getByRole('button', { name: 'Zverejniť' })).toBeEnabled();
+});
+
+test('an answer that takes long reaches the page by itself', async ({ clip, allow }) => {
+  await clip.behave('youtube', 'whole-and-lost');
+  const card = (await clip.open()).card('youtube');
+  await card.getByRole('button', { name: 'Zverejniť' }).click();
+  const missing = card.getByRole('button', { name: 'Video tam nie je' });
+  await expect(missing).toBeEnabled({ timeout: 20_000 });
+  await clip.behave('youtube', 'slow-look');
+  allow(/status of 409/);
+  await missing.click();
+  const waits = card.getByText(/Služba (ešte )?neodpoved/);
+  await expect(waits).toBeVisible({ timeout: 15_000 });
+  await expect(card.getByText('Služba odpovedala, ale nevie, či tam video je.')).toBeVisible({ timeout: 15_000 });
+  await expect(waits).toBeHidden();
+  await missing.click();
+  await expect(card.getByText('Čaká na zverejnenie')).toBeVisible();
 });

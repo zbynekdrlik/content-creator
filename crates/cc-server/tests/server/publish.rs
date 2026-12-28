@@ -5,6 +5,7 @@ use cc_core::{Refusal, Service, State, Text, api};
 use cc_fake::Mode;
 use cc_publish::Settings;
 use cc_server::Door;
+use futures_util::StreamExt as _;
 use reqwest::{Method, StatusCode};
 use serde_json::json;
 
@@ -508,4 +509,60 @@ async fn a_question_goes_on_while_nobody_waits() {
     assert_eq!((status, &told["why"]), (StatusCode::CONFLICT, &json!("busy")));
     assert!(!rig.post(Service::Youtube).await.is_silent, "ten minutes are not over");
     until("the answer", async || rig.post(Service::Youtube).await.state == State::Published).await;
+}
+
+/// A service that takes `first` for its first answer and is quick after that.
+async fn slow_service(rig: &Rig, first: Duration, answer: &'static str) {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let slow = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    put_unknown(rig, CLIP, "youtube", &format!("10 http://{}/s", slow.local_addr().unwrap()));
+    tokio::spawn(async move {
+        let mut pause = first;
+        loop {
+            let (mut socket, _) = slow.accept().await.unwrap();
+            assert!(socket.read(&mut [0; 4096]).await.unwrap() > 0);
+            tokio::time::sleep(pause).await;
+            pause = Duration::ZERO;
+            let _ = socket.write_all(answer.as_bytes()).await;
+        }
+    });
+}
+
+/// It does not know, and says so only when nobody waits any more.
+#[tokio::test]
+async fn r4_slow_but_answers() {
+    let rig = Rig::new().await;
+    let unknown = "HTTP/1.1 308 Resume\r\nconnection: close\r\ncontent-length: 0\r\n\r\n";
+    slow_service(&rig, Duration::from_secs(12), unknown).await;
+    let (status, told) = say(&rig, Service::Youtube, false).await;
+    assert_eq!((status, &told["why"]), (StatusCode::CONFLICT, &json!("busy")));
+    // The page hears that the answer is there.
+    let at = format!("{}/api/changes", rig.base.replace("http", "ws"));
+    let (mut socket, _) = tokio_tungstenite::connect_async(at).await.unwrap();
+    let heard = tokio::time::timeout(Duration::from_secs(8), socket.next()).await;
+    assert_eq!(heard.expect("nothing").unwrap().unwrap().into_text().unwrap(), CLIP);
+    assert_eq!(say(&rig, Service::Youtube, false).await.0, StatusCode::OK);
+    assert_eq!(rig.post(Service::Youtube).await.state, State::Draft);
+}
+
+/// The answer comes when somebody has just said "it is there", and that was a mistake.
+#[tokio::test]
+async fn an_answer_that_came_too_late_is_asked_for_anew() {
+    let rig = Rig::new().await;
+    let out =
+        "HTTP/1.1 201 Created\r\nconnection: close\r\ncontent-length: 12\r\n\r\n{\"id\":\"abc\"}";
+    slow_service(&rig, Duration::from_secs(3), out).await;
+    let no = async { say(&rig, Service::Youtube, false).await };
+    let meanwhile = async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(say(&rig, Service::Youtube, true).await.0, StatusCode::OK);
+    };
+    tokio::join!(no, meanwhile);
+    assert!(rig.post(Service::Youtube).await.by_hand);
+    let back = format!("/api/clips/{CLIP}/youtube/take-back");
+    let back = rig.ask(Method::POST, &back, &json!({ "attempt": 0 })).await;
+    assert_eq!(back.0, StatusCode::OK);
+    say(&rig, Service::Youtube, false).await;
+    let post = rig.post(Service::Youtube).await;
+    assert_eq!((post.state, post.by_hand), (State::Published, false));
 }

@@ -143,4 +143,24 @@ mod tests {
         asking.stage(Stage::Silent);
         assert!(is_silent(Duration::ZERO));
     }
+
+    #[test]
+    fn that_the_service_does_not_know_counts_for_ten_minutes() {
+        let ago = |minutes| Instant::now().checked_sub(Duration::from_mins(minutes)).unwrap();
+        for (stage, minutes, is_asked_anew) in [
+            (Stage::Open, 9, false),
+            (Stage::Open, 11, true),
+            // Silence is no answer, and may end at any time.
+            (Stage::Silent, 2, true),
+        ] {
+            let asks = Asks::default();
+            let mut asking = None;
+            asks.ask(&attempt(1), |new| asking = Some(new));
+            let asking = asking.unwrap();
+            asking.0.send_modify(|ask| (ask.stage, ask.at) = (stage, ago(minutes)));
+            let mut is_new = false;
+            asks.ask(&attempt(1), |_| is_new = true);
+            assert_eq!(is_new, is_asked_anew, "{stage:?} {minutes}");
+        }
+    }
 }

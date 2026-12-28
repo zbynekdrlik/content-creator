@@ -706,4 +706,20 @@ mod tests {
         assert_eq!(store.settle(&no(1), Ok(done)).unwrap().state, State::Published);
         assert!(store.press(of(&one), "a", &one).is_err());
     }
+
+    #[test]
+    fn a_late_yes_is_about_the_text_that_went_out() {
+        let (_folder, store) = store();
+        let (one, two) = (text("a"), text("opravený"));
+        store.press(of(&one), "a", &one).unwrap();
+        store.finish(&no(1), Err(failure(false))).unwrap();
+        store.looked(&no(1), "a", Looked::Missing, Duration::ZERO).unwrap();
+        store.save(of(&one), "a", &one, two.clone()).unwrap();
+        let done = Done { link: None, note: None, answer: "PUBLISHED".into() };
+        assert_eq!(store.settle(&no(1), Ok(done)).unwrap().text, one);
+        assert_eq!(store.post(of(&two)).unwrap().text, one);
+        let audit = store.audit("klip", Service::Instagram).unwrap();
+        let last: Vec<_> = audit.iter().rev().take(2).map(|a| (&*a.what, &a.text)).collect();
+        assert_eq!(last, [("published", &one), ("saved", &two)]);
+    }
 }
