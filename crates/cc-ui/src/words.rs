@@ -1,6 +1,8 @@
 //! What the page says about a state. The words of the rules and errors are in `cc-core`.
 
-use cc_core::{Service, State};
+use cc_core::{NoteState, Service, State};
+
+use crate::server;
 
 /// On the label beside the name of the service.
 pub const fn label(service: Service, state: State, by_hand: bool) -> &'static str {
@@ -47,6 +49,29 @@ pub fn too_early(when: &str) -> String {
     )
 }
 
+/// On the label of a note.
+pub const fn note(state: NoteState) -> &'static str {
+    match state {
+        NoteState::Sent => "Odoslané",
+        NoteState::Taken => "Pracuje sa na tom",
+        NoteState::Done => "Hotové",
+    }
+}
+
+/// `why` is what the server said, or that it said nothing.
+pub fn not_sent(why: String) -> String {
+    if why == server::SILENT {
+        "Pripomienku sa nepodarilo odoslať. Text ostal v políčku, skúste to o chvíľu znova. Ak to nepomôže, načítajte stránku znova, text sa nestratí.".into()
+    } else {
+        format!("Pripomienka sa neodoslala, text ostal v políčku. {why}")
+    }
+}
+
+/// "28. 12. o 19:05", with spaces that do not break the date.
+pub fn when(day: u32, month: u32, hour: u32, minute: u32) -> String {
+    format!("{day}.\u{a0}{month}. o\u{a0}{hour}:{minute:02}")
+}
+
 /// "Otvoriť na …"
 pub const fn open(service: Service) -> &'static str {
     match service {
@@ -80,6 +105,18 @@ mod tests {
             [(0, "0"), (999, "999"), (2200, "2\u{a0}200"), (1234567, "1\u{a0}234\u{a0}567")]
         {
             assert_eq!(number(n), told);
+        }
+    }
+
+    #[test]
+    fn a_time_is_written_as_in_slovak() {
+        assert_eq!(when(28, 12, 9, 5), "28.\u{a0}12. o\u{a0}9:05");
+    }
+
+    #[test]
+    fn a_note_that_was_not_sent_is_still_in_the_box() {
+        for why in [server::SILENT, "Tento klip už na serveri nie je."] {
+            assert!(not_sent(why.into()).contains("ostal v políčku"));
         }
     }
 

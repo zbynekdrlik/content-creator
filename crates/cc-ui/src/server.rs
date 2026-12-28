@@ -1,5 +1,6 @@
 use cc_core::{Service, Text, api};
 use futures_util::StreamExt as _;
+use futures_util::future::{Either, select};
 use gloo_net::http::{Request, Response};
 use gloo_net::websocket::futures::WebSocket;
 use gloo_timers::future::TimeoutFuture;
@@ -10,7 +11,7 @@ use serde::de::DeserializeOwned;
 type Answer<T> = Result<T, String>;
 
 /// When the login has ended, Cloudflare answers with its own page, which a script may not read.
-const SILENT: &str = "Server neodpovedá alebo vypršalo prihlásenie. Načítajte stránku znova.";
+pub const SILENT: &str = "Server neodpovedá alebo vypršalo prihlásenie. Načítajte stránku znova.";
 
 async fn read<T: DeserializeOwned>(sent: Result<Response, gloo_net::Error>) -> Answer<T> {
     let answer = sent.map_err(|_| SILENT.to_owned())?;
@@ -45,6 +46,19 @@ fn post(slug: &str, service: Service) -> String {
 
 pub async fn save(slug: &str, service: Service, seen: Text, text: Text) -> Answer<api::Clip> {
     give(Request::put(&post(slug, service)), &api::Save { seen, text }).await
+}
+
+/// On a bad connection a browser may wait for minutes. Longer than this a person does not.
+const PATIENCE: u32 = 20_000;
+
+/// Without an answer the note may have arrived, and may be sent once more: the server keeps it once.
+pub async fn send_note(slug: &str, note: &api::SendNote) -> Answer<api::Clip> {
+    let at = format!("/api/clips/{slug}/notes");
+    let sent = std::pin::pin!(give(Request::post(&at), note));
+    match select(sent, TimeoutFuture::new(PATIENCE)).await {
+        Either::Left((answer, _)) => answer,
+        Either::Right(_) => Err(SILENT.into()),
+    }
 }
 
 /// `fingerprint` is of the video that the person has watched.

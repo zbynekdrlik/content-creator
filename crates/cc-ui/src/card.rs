@@ -39,6 +39,8 @@ pub fn Card(
     watched: RwSignal<Option<String>>,
     /// Another one lies on the server.
     is_new: Memo<bool>,
+    /// Somebody wants something changed at the clip, and it is not done yet.
+    has_open_note: Memo<bool>,
 ) -> impl IntoView {
     let told = expect_context::<Told>();
     let unsaved = expect_context::<Unsaved>();
@@ -120,7 +122,23 @@ pub fn Card(
             answered(answer);
         });
     };
-    let press = move |_| {
+    let can_press = Memo::new(move |_| {
+        !is_busy.get()
+            && !is_changed.get()
+            && is_ready.get()
+            && is_right.get()
+            && !is_new.get()
+            && watched.with(Option::is_some)
+    });
+    // Whether the person is asked once more. When there is nothing to ask about any more, or nothing
+    // can be published, the next press begins anew.
+    let is_asked = RwSignal::new(false);
+    Effect::new(move |_| {
+        if !has_open_note.get() || !can_press.get() || !is_open.get() {
+            is_asked.set(false);
+        }
+    });
+    let publish = move || {
         if !begin() {
             return;
         }
@@ -129,6 +147,13 @@ pub fn Card(
             let watched = watched.get_untracked().unwrap_or_default();
             answered(server::press(&slug.get_value(), service, seen, watched).await);
         });
+    };
+    let press = move |_| {
+        if has_open_note.get_untracked() {
+            is_asked.set(true);
+        } else {
+            publish();
+        }
     };
     let looked = move |is_there: bool| {
         // What the person sees at this moment, and not what comes later.
@@ -297,17 +322,27 @@ pub fn Card(
                         <button
                             type="button"
                             class="ws-key main"
-                            disabled=move || {
-                                is_busy.get() || is_changed.get() || !is_ready.get()
-                                    || !is_right.get() || is_new.get()
-                                    || watched.with(Option::is_none)
-                            }
+                            disabled=move || !can_press.get() || is_asked.get()
                             on:click=press
                         >
                             "Zverejniť"
                         </button>
                     </Show>
                 </div>
+                // Below the key, so that the second click of a nervous finger does not say yes.
+                <Show when=move || is_asked.get()>
+                    <p role="alert">
+                        "K videu je otvorená pripomienka. Naozaj zverejniť túto verziu?"
+                    </p>
+                    <div class="keys">
+                        <button type="button" class="ws-key" on:click=move |_| is_asked.set(false)>
+                            "Nie, počkať"
+                        </button>
+                        <button type="button" class="ws-key main" on:click=move |_| publish()>
+                            "Áno, zverejniť"
+                        </button>
+                    </div>
+                </Show>
             </Show>
             {move || trouble.get().map(|words| view! { <p class="problem" role="alert">{words}</p> })}
         </section>
