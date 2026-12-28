@@ -118,7 +118,13 @@ impl Publish for Youtube<'_> {
                     Ok(answer) if answer.is_good() => return done(&answer),
                     Ok(answer) if answer.status == 308 => {
                         from = received(&answer);
-                        may_be_out = false;
+                        // With every byte there it may be out any moment, and there is nothing
+                        // left to send: only to ask again.
+                        may_be_out = from >= size;
+                        if may_be_out {
+                            last = answer.told();
+                            continue;
+                        }
                     }
                     Ok(answer) if answer.is_broken() => {
                         last = answer.told();
@@ -144,7 +150,10 @@ impl Publish for Youtube<'_> {
             let request = with_part(request, video, from, size - from).await?;
             match send(request, LONG).await {
                 Ok(answer) if answer.is_good() => return done(&answer),
-                Ok(answer) if answer.status == 308 => last = answer.told(),
+                Ok(answer) if answer.status == 308 => {
+                    may_be_out = received(&answer) >= size;
+                    last = answer.told();
+                }
                 Ok(answer) if answer.is_broken() => {
                     may_be_out = true;
                     last = answer.told();

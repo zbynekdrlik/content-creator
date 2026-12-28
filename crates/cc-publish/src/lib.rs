@@ -99,6 +99,14 @@ impl Failure {
     }
 }
 
+/// What one question about a video that may be out has found.
+enum Look {
+    Out(Done),
+    Not(Failure),
+    /// The service does not say yet, or did not answer.
+    Open(String),
+}
+
 trait Publish {
     fn publish(
         &self,

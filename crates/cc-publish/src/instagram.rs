@@ -9,8 +9,8 @@ use cc_core::Text;
 
 use crate::accounts::Meta;
 use crate::http::{LONG, SHORT, Silence, send, size, with_part};
-use crate::meta::{Graph, failure, is_their_fault};
-use crate::{Done, Failure, Note, Publish, Settings, Why};
+use crate::meta::{Graph, failure, is_surely_refused};
+use crate::{Done, Failure, Look, Note, Publish, Settings, Why};
 
 /// "We recommend querying a container's status once per minute, for no more than 5 minutes."
 const EVERY: Duration = Duration::from_secs(60);
@@ -43,17 +43,25 @@ impl Instagram<'_> {
         told.ok()?["permalink"].as_str().map(Into::into)
     }
 
+    async fn look_once(&self, container: &str) -> Look {
+        match self.state(container).await {
+            Ok((code, told)) => match &*code {
+                "PUBLISHED" => Look::Out(Done { link: None, note: None, answer: told }),
+                "ERROR" | "EXPIRED" => Look::Not(Failure::certain(Why::Refused, told)),
+                _ => Look::Open(told),
+            },
+            Err(failure) => Look::Open(failure.answer),
+        }
+    }
+
     /// Nobody told whether it is out, so the container is asked.
     async fn look(&self, container: &str, lost: String) -> Result<Done, Failure> {
         let mut last = lost;
         for _ in 0..TIMES {
-            match self.state(container).await {
-                Ok((code, told)) => match &*code {
-                    "PUBLISHED" => return Ok(Done { link: None, note: None, answer: told }),
-                    "ERROR" | "EXPIRED" => return Err(Failure::certain(Why::Refused, told)),
-                    _ => last = told,
-                },
-                Err(failure) => last = failure.answer,
+            match self.look_once(container).await {
+                Look::Out(done) => return Ok(done),
+                Look::Not(failure) => return Err(failure),
+                Look::Open(told) => last = told,
             }
             tokio::time::sleep(self.settings.wait(EVERY)).await;
         }
@@ -117,10 +125,13 @@ impl Publish for Instagram<'_> {
             Err(silence) => return self.look(container, silence.what).await,
         };
         if !answer.is_good() {
-            if is_their_fault(&answer) {
-                return self.look(container, answer.told()).await;
-            }
-            return Err(failure(&answer));
+            // Whatever it says, the container knows better.
+            return match self.look_once(container).await {
+                Look::Out(done) => Ok(done),
+                Look::Not(failure) => Err(failure),
+                Look::Open(_) if is_surely_refused(&answer) => Err(failure(&answer)),
+                Look::Open(_) => self.look(container, answer.told()).await,
+            };
         }
         let told = answer.json();
         let Some(media) = told["id"].as_str() else {

@@ -16,10 +16,23 @@ pub fn failure(answer: &Answer) -> Failure {
     failure
 }
 
-/// A fault on their side comes with 400 too: `is_transient`, or -1, "Instagram server error".
-pub fn is_their_fault(answer: &Answer) -> bool {
+/// The refusals of the publishing call after which nothing is out, as the documentation says. Every
+/// other one leaves it open: "try again later" was seen with a video that was out.
+/// - 190, the token is over, and 10 and 200 to 299, a permission is missing:
+///   <https://developers.facebook.com/docs/graph-api/guides/error-handling>
+/// - 2207042, the limit of the day, 2207050, the account is restricted, and 2207027, the video is not
+///   ready: <https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/error-codes>
+/// - 1363040, 1363127, 1363128 and 1363129, what the video is like:
+///   <https://developers.facebook.com/docs/video-api/guides/reels-publishing/>
+pub fn is_surely_refused(answer: &Answer) -> bool {
     let error = &answer.json()["error"];
-    answer.is_broken() || error["is_transient"] == true || error["code"] == -1
+    let is = |field: &str| error[field].as_i64().unwrap_or_default();
+    !answer.is_broken()
+        && (matches!(is("code"), 10 | 190 | 200..=299 | 1363040 | 1363127..=1363129)
+            || matches!(
+                is("error_subcode"),
+                2207027 | 2207042 | 2207050 | 1363040 | 1363127..=1363129
+            ))
 }
 
 pub struct Graph<'a> {
