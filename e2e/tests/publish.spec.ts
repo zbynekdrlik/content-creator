@@ -1,0 +1,109 @@
+import { statSync } from 'node:fs';
+import { join } from 'node:path';
+import { expect, test } from './rig';
+
+const size = () => statSync(join(process.env.E2E_FOLDER!, 'test.mp4')).size;
+
+for (const [service, link] of [
+  ['youtube', /^https:\/\/www\.youtube\.com\/shorts\//],
+  ['instagram', /^https:\/\/www\.instagram\.com\/reel\//],
+  // Facebook tells no address of the reel, so there is only that of the account.
+  ['facebook', undefined],
+] as const) {
+  test(`a press publishes on ${service} exactly once`, async ({ page, clip }) => {
+    await clip.behave(service, 'slow');
+    const card = (await clip.open()).card(service);
+    // The second click of a nervous finger comes to a key that is off.
+    await card.getByRole('button', { name: 'Zverejniť' }).dblclick();
+    await expect(card.getByText('Zverejňuje sa…')).toBeVisible();
+    await expect(card.getByText('Zverejnené', { exact: true })).toBeVisible({ timeout: 15_000 });
+    const open = card.getByRole('link', { name: /^Otvoriť na/ });
+    if (link) await expect(open).toHaveAttribute('href', link);
+    else await expect(open).toHaveCount(0);
+    await expect(card.getByRole('button', { name: 'Zverejniť' })).toHaveCount(0);
+    await expect(card.getByLabel('Popis')).not.toBeEditable();
+    const out = await clip.published(service);
+    expect(out).toEqual([
+      expect.objectContaining({ text: `Popis ${clip.slug} #viera #nádej`, size: size() }),
+    ]);
+    // Nothing else went with it.
+    await expect(clip.card('tiktok').getByText('Čaká na zverejnenie')).toBeVisible();
+
+    await page.reload();
+    await expect(card.getByText('Zverejnené', { exact: true })).toBeVisible();
+  });
+}
+
+test('TikTok has it in the app, and the page says so', async ({ clip }) => {
+  const before = (await clip.published('tiktok')).length;
+  const card = (await clip.open()).card('tiktok');
+  await card.getByRole('button', { name: 'Zverejniť' }).click();
+  await expect(card.getByText('Odoslané do aplikácie')).toBeVisible();
+  await expect(card.getByText('Video čaká v aplikácii TikTok')).toBeVisible();
+  // The text is still to be carried over.
+  await expect(card.getByRole('button', { name: 'Kopírovať popis' })).toBeEnabled();
+  expect(await clip.published('tiktok')).toHaveLength(before + 1);
+});
+
+test('a second press is refused, also from another window', async ({ page, clip, context }) => {
+  await clip.behave('youtube', 'slow');
+  const card = (await clip.open()).card('youtube');
+  const seen = {
+    title: await card.getByLabel('Názov').inputValue(),
+    text: await card.getByLabel('Popis').inputValue(),
+  };
+  const other = await context.newPage();
+  await other.goto(`/#/${clip.slug}`);
+  await expect(clip.card('youtube', other).getByRole('button', { name: 'Zverejniť' })).toBeEnabled();
+
+  await card.getByRole('button', { name: 'Zverejniť' }).click();
+  // The other window hears of it with nobody touching it.
+  await expect(clip.card('youtube', other).getByText('Zverejňuje sa…')).toBeVisible();
+  await expect(clip.card('youtube', other).getByRole('button', { name: 'Zverejniť' })).toHaveCount(0);
+  // And a window that did not hear is refused by the server.
+  const press = () => page.request.post(`/api/clips/${clip.slug}/youtube/publish`, { data: { seen } });
+  const during = await press();
+  expect([during.status(), await during.json()]).toEqual([409, { why: 'state', what: 'alreadypublishing' }]);
+  await expect(card.getByText('Zverejnené', { exact: true })).toBeVisible({ timeout: 15_000 });
+  const after = await press();
+  expect([after.status(), await after.json()]).toEqual([409, { why: 'state', what: 'alreadypublished' }]);
+  expect(await clip.published('youtube')).toHaveLength(1);
+});
+
+test('an unknown result is shown as such, and a person decides', async ({ page, clip }) => {
+  await clip.behave('youtube', 'lost');
+  const card = (await clip.open()).card('youtube');
+  await card.getByRole('button', { name: 'Zverejniť' }).click();
+  await expect(card.getByText('Treba skontrolovať')).toBeVisible({ timeout: 15_000 });
+  await expect(card.getByText('Nevieme, či sa video zverejnilo.')).toBeVisible();
+  await expect(card.getByRole('button', { name: 'Zverejniť' })).toHaveCount(0);
+
+  await page.reload();
+  await expect(card.getByText('Treba skontrolovať')).toBeVisible();
+  await card.getByRole('button', { name: 'Video tam je', exact: true }).click();
+  await expect(card.getByText('Zverejnené', { exact: true })).toBeVisible();
+  expect(await clip.published('youtube')).toHaveLength(1);
+});
+
+for (const service of ['instagram', 'facebook'] as const) test(`when it is not on ${service}, it can be published after all`, async ({ clip }) => {
+  await clip.behave(service, 'lost');
+  const card = (await clip.open()).card(service);
+  await card.getByRole('button', { name: 'Zverejniť' }).click();
+  await card.getByRole('button', { name: 'Video tam nie je' }).click({ timeout: 15_000 });
+  await expect(card.getByText('Čaká na zverejnenie')).toBeVisible();
+  await expect(card.getByRole('button', { name: 'Zverejniť' })).toBeEnabled();
+});
+
+for (const service of ['instagram', 'facebook'] as const) test(`a refusal of ${service} says that nothing is out, and it can be tried again`, async ({ clip }) => {
+  await clip.behave(service, 'refuse');
+  const card = (await clip.open()).card(service);
+  await card.getByRole('button', { name: 'Zverejniť' }).click();
+  await expect(card.getByText('Nepodarilo sa')).toBeVisible();
+  await expect(card.getByText('Nič sa nezverejnilo.')).toBeVisible();
+  await expect(card.getByText('Služba video odmietla.')).toBeVisible();
+  expect(await clip.published(service)).toHaveLength(0);
+  await clip.behave(service, 'good');
+  await card.getByRole('button', { name: 'Zverejniť' }).click();
+  await expect(card.getByText('Zverejnené', { exact: true })).toBeVisible();
+  expect(await clip.published(service)).toHaveLength(1);
+});

@@ -25,6 +25,18 @@ Makes short vertical clips for YouTube, Instagram and TikTok from our own record
 - `songplayer` and `restreamer` work with YouTube; `restreamer` sends the service there.
 - The stacks in `~/.claude/rules/house-stack.md`: `wstack` for a page, `astack` for sound, `vstack` for video on the card.
 
+## The publishing page
+
+`crates/cc-core` rules and states without I/O, `cc-publish` the four services, `cc-server` axum and SQLite, `cc-ui` the page (Leptos, Trunk), `cc-fake` the stand-in for the services in every test.
+
+- **A clip** is a folder `~/clips/<slug>/` (lowercase letters, digits, `-`) with `clip.mp4` and `clip.json`: `{"title": "…", "texts": {"instagram": {"text": "…"}, "facebook": {"text": "…"}, "youtube": {"title": "…", "text": "…"}, "tiktok": {"text": "…"}}}`. The texts are the first proposal; what is saved on the page lives in the database and the server never writes the file.
+- **Settings** are environment variables. Who comes: `CC_ACCESS_TEAM` (`https://<team>.cloudflareaccess.com`) and `CC_ACCESS_AUD`, or alone `CC_LOCAL_DEV=<name>`, which lets everybody in as that person and is only for work on this computer. The rest: `CC_PORT` (8960), `CC_CLIPS`, `CC_DATA` (`~/.local/share/content-creator`), `CC_PAGE` (the built page), `CC_YOUTUBE_PRIVACY` (`public`), `CC_ACCOUNTS`, and `CC_ADDRESS_INSTAGRAM`, `_FACEBOOK`, `_YOUTUBE`, `_TIKTOK`: the public address of each account, whose last part the page shows as its name.
+- **`CC_ACCOUNTS`** is the folder with the logins, `youtube.json`, `instagram.json`, `facebook.json` and `tiktok.json`; the fields are in `crates/cc-publish/src/accounts.rs`. Without a file the account is not connected. The server must be able to write there: TikTok changes its login at every use.
+- **No try against a real service:** `CC_SERVICES_AT=<address of cc-fake>` replaces the addresses of all of them at once. Set it whenever you start the server with logins and do not mean to publish.
+- An unknown result is never made a failure: only a person who looked at the account may allow another press.
+
+Tests: `cargo test --workspace`; the browser: `trunk build` in `crates/cc-ui`, `cargo build -p cc-server -p cc-fake`, then `npm ci && npx playwright test` in `e2e`.
+
 ## Playbook router
 
 None yet. An area gets a file in `.claude/rules/` when there is something the code cannot show.

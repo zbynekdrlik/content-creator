@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="sk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#07070c">
+<title>Klipy</title>
+<!-- The page is behind a login, and a browser asks for these two without it unless it is told. -->
+<link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials">
+<link rel="icon" href="icon.png" type="image/png">
+<link rel="apple-touch-icon" href="icon.png">
+<link data-trunk rel="copy-file" href="manifest.webmanifest">
+<link data-trunk rel="copy-file" href="icon.png">
+<!-- No integrity: a browser warns about it on the programs that are loaded ahead, and all comes
+     from the same server. -->
+<link data-trunk rel="rust" href="Cargo.toml" data-integrity="none" data-wasm-opt="z">
+<link data-trunk rel="css" href="page.css" data-integrity="none">
+</head>
+<body></body>
+</html>

@@ -1,0 +1,16 @@
+[package]
+name = "cc-core"
+description = "Clips, their texts, the states of a post and the rules of each service; no I/O"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true
