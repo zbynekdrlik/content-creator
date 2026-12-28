@@ -149,6 +149,19 @@ fn write(db: &Transaction, of: Of, row: &Row, who: &str, what: &str) -> rusqlite
     Ok(())
 }
 
+/// The text that went out with an attempt, from the audit. Before attempts had numbers the lines had
+/// none, and the last of them is the one of the attempt 0.
+fn sent(db: &Connection, attempt: &Attempt) -> rusqlite::Result<Option<Text>> {
+    db.query_row(
+        "SELECT title, text FROM audit
+         WHERE clip = ? AND service = ? AND what = 'pressed' AND ifnull(attempt, 0) = ?
+         ORDER BY id DESC LIMIT 1",
+        params![attempt.clip, attempt.service.key(), attempt.number],
+        |row| Ok(Text { title: row.get(0)?, text: row.get(1)? }),
+    )
+    .optional()
+}
+
 /// Seconds since 1970.
 fn now() -> i64 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
@@ -202,7 +215,7 @@ impl Store {
         about: About,
         who: &str,
         what: &str,
-        decide: impl FnOnce(&mut Row) -> Result<(), api::Error>,
+        decide: impl FnOnce(&mut Row, &Connection) -> Result<(), api::Error>,
     ) -> Result<Row, api::Error> {
         let mut db = self.db();
         let step = db.transaction_with_behavior(TransactionBehavior::Immediate);
@@ -214,7 +227,7 @@ impl Store {
         {
             return Err(api::Error::State(Refusal::OldAttempt));
         }
-        decide(&mut row)?;
+        decide(&mut row, &step)?;
         row.attempt = if matches!(about, About::Press) { attempt + 1 } else { attempt };
         let kept = write(&step, of, &row, who, what).and_then(|()| step.commit());
         kept.map_err(|e| broken(&e))?;
@@ -227,7 +240,7 @@ impl Store {
         attempt: &Attempt,
         who: &str,
         what: &str,
-        decide: impl FnOnce(&mut Row) -> Result<(), api::Error>,
+        decide: impl FnOnce(&mut Row, &Connection) -> Result<(), api::Error>,
     ) -> Result<Row, api::Error> {
         let Attempt { clip, service, number } = attempt;
         let of = Of { clip, service: *service, proposal: &NO_TEXT };
@@ -257,7 +270,7 @@ impl Store {
     /// # Errors
     /// When the text is out or somebody else changed it.
     pub fn save(&self, of: Of, who: &str, seen: &Text, text: Text) -> Result<Row, api::Error> {
-        self.change(of, About::Text, who, "saved", |row| {
+        self.change(of, About::Text, who, "saved", |row, _| {
             row.state.edit().map_err(api::Error::State)?;
             if row.text != *seen {
                 return Err(api::Error::Changed);
@@ -272,7 +285,7 @@ impl Store {
     /// # Errors
     /// When it was pressed before, or the text is not the one that the person has seen.
     pub fn press(&self, of: Of, who: &str, seen: &Text) -> Result<Row, api::Error> {
-        self.change(of, About::Press, who, "pressed", |row| {
+        self.change(of, About::Press, who, "pressed", |row, _| {
             let state = row.state.press().map_err(api::Error::State)?;
             if row.text != *seen {
                 return Err(api::Error::Changed);
@@ -339,7 +352,7 @@ impl Store {
             }
             Err(failure) => (State::Unknown, None, None, failure.answer().into()),
         };
-        self.change_result(attempt, "server", state.key(), |row| {
+        self.change_result(attempt, "server", state.key(), |row, db| {
             // A draft of this attempt is one that a person has called "not there".
             let is_corrected =
                 (from, row.state, state) == (State::Unknown, State::Draft, State::Published);
@@ -347,9 +360,14 @@ impl Store {
                 return Err(api::Error::State(Refusal::NothingToConfirm));
             }
             let is_open = state == State::Unknown;
+            let mut text = std::mem::take(&mut row.text);
+            if is_corrected {
+                // The draft may have been changed since, and that is not what is out.
+                text = sent(db, attempt).map_err(|e| broken(&e))?.unwrap_or(text);
+            }
             *row = Row {
                 state,
-                text: std::mem::take(&mut row.text),
+                text,
                 link,
                 note,
                 answer: Some(answer),
@@ -378,7 +396,7 @@ impl Store {
             Looked::MissingAndSilent => "looked: is not there, the service does not answer",
         };
         let is_there = looked == Looked::There;
-        self.change_result(attempt, who, what, |row| {
+        self.change_result(attempt, who, what, |row, _| {
             let state = row.state.looked(is_there).map_err(api::Error::State)?;
             if is_there {
                 // All the rest stays, for the case that it was a mistake.
@@ -397,7 +415,7 @@ impl Store {
     /// # Errors
     /// When the service itself has said it.
     pub fn take_back(&self, attempt: &Attempt, who: &str) -> Result<Row, api::Error> {
-        self.change_result(attempt, who, "looked: taken back", |row| {
+        self.change_result(attempt, who, "looked: taken back", |row, _| {
             row.state = row.state.take_back(row.by_hand).map_err(api::Error::State)?;
             (row.by_hand, row.decided) = (false, None);
             Ok(())
@@ -411,7 +429,7 @@ impl Store {
     /// When the database is broken.
     pub fn recover(&self) -> Result<Vec<Attempt>, api::Error> {
         for attempt in self.attempts("state = 'publishing'")? {
-            self.change_result(&attempt, "server", "unknown", |row| {
+            self.change_result(&attempt, "server", "unknown", |row, _| {
                 row.state = State::Unknown;
                 row.since = Some(now());
                 row.answer = Some("the server ended while it was publishing".into());

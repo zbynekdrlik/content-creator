@@ -71,6 +71,8 @@ pub fn Card(
     let is_said = Memo::new(move |_| post.with(|p| p.as_ref().is_some_and(|p| p.by_hand)));
     let attempt = Memo::new(move |_| post.with(|p| p.as_ref().map_or(0, |p| p.attempt)));
     let is_silent = Memo::new(move |_| post.with(|p| p.as_ref().is_some_and(|p| p.is_silent)));
+    let does_not_know =
+        Memo::new(move |_| post.with(|p| p.as_ref().is_some_and(|p| p.does_not_know)));
     let is_open = Memo::new(move |_| state.get().edit().is_ok());
     let is_right = Memo::new(move |_| draft.with(|draft| problems(service, &draft.now).is_empty()));
 
@@ -92,6 +94,12 @@ pub fn Card(
     Effect::new(move |_| {
         watched.track();
         trouble.set(None);
+    });
+    // The question has ended, so "it has not answered yet" is not true any more.
+    Effect::new(move |_| {
+        if does_not_know.get() {
+            trouble.set(None);
+        }
     });
     let begin = move || {
         trouble.set(None);
@@ -229,6 +237,9 @@ pub fn Card(
             {account}
             <Outcome service post state />
             <Show when=move || state.get() == State::Unknown>
+                <Show when=move || does_not_know.get()>
+                    <p>{words::DOES_NOT_KNOW}</p>
+                </Show>
                 <Show when=move || is_silent.get()>
                     <p class="problem">{words::SILENT}</p>
                 </Show>

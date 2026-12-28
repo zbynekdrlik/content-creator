@@ -1,4 +1,4 @@
-use cc_core::{Service, api};
+use cc_core::{Service, State, api};
 use leptos::prelude::*;
 
 use crate::Told;
@@ -35,6 +35,10 @@ pub fn ClipPage(slug: String) -> impl IntoView {
             && watched.get() != newest.get()
     });
     let is_gone = Memo::new(move |_| clip.with(|c| c.as_ref().is_some_and(|c| c.is_gone)));
+    let is_undecided = Memo::new(move |_| {
+        let is_one = |clip: &api::Clip| clip.posts.iter().any(|post| post.state == State::Unknown);
+        clip.with(|clip| clip.as_ref().is_some_and(is_one))
+    });
     // Without its texts or its folder a clip has only what is still to be decided.
     let services = Memo::new(move |_| {
         let has = |clip: &api::Clip| clip.posts.iter().map(|post| post.service).collect::<Vec<_>>();
@@ -76,8 +80,10 @@ pub fn ClipPage(slug: String) -> impl IntoView {
                 </div>
                 <div class="cards">
                     {move || {
-                        let words = if is_gone.get() {
+                        let words = if is_gone.get() && is_undecided.get() {
                             "Priečinok s klipom už na serveri nie je. Treba ešte rozhodnúť, či sa video zverejnilo."
+                        } else if is_gone.get() {
+                            "Priečinok s klipom už na serveri nie je."
                         } else {
                             "Ku klipu chýbajú texty alebo sú poškodené, preto sa zatiaľ nedá zverejniť."
                         };

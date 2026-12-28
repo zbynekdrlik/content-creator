@@ -6,7 +6,10 @@ use tokio::sync::watch;
 
 use crate::store::Attempt;
 
-/// An answer that is older is asked for anew.
+/// So long it counts that the service does not know. It may take longer to answer than anybody waits,
+/// and the person who comes back must find the answer.
+const DOES_NOT_KNOW: Duration = Duration::from_mins(10);
+/// So long everything else counts that a question has ended with.
 const FRESH: Duration = Duration::from_secs(60);
 /// So long an attempt that nobody asks about any more is remembered.
 const KEPT: Duration = Duration::from_secs(24 * 60 * 60);
@@ -23,6 +26,8 @@ pub enum Stage {
     Open,
     /// It has not answered for as long as we wait.
     Silent,
+    /// It has said it for sure, but somebody had decided meanwhile, so nothing was written down.
+    TooLate,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -37,7 +42,22 @@ pub struct Ask {
 
 impl Ask {
     pub fn is_over(&self) -> bool {
-        matches!(self.stage, Stage::Settled | Stage::Open | Stage::Silent)
+        !matches!(self.stage, Stage::Asking | Stage::Writing)
+    }
+
+    /// Whether the service has answered a short time ago that it does not know.
+    pub fn does_not_know(&self) -> bool {
+        self.stage == Stage::Open && self.at.elapsed() < DOES_NOT_KNOW
+    }
+
+    /// Whether what the question has ended with still counts.
+    fn counts(&self) -> bool {
+        match self.stage {
+            Stage::Open => self.does_not_know(),
+            // The decision may have been taken back.
+            Stage::TooLate => false,
+            _ => self.at.elapsed() < FRESH,
+        }
     }
 
     /// Whether the service has been silent for `long`, also while the last question still hangs.
@@ -70,12 +90,14 @@ impl Asks {
         let last = all.get(attempt).map(|ask| (ask.clone(), *ask.borrow()));
         // One whose task has died is no question any more.
         if let Some((ask, now)) = &last
-            && if now.is_over() { now.at.elapsed() < FRESH } else { ask.has_changed().is_ok() }
+            && if now.is_over() { now.counts() } else { ask.has_changed().is_ok() }
         {
             return ask.clone();
         }
         // Who was silent before does not get all the time once more.
-        let since = last.and_then(|(_, now)| now.since.filter(|_| now.stage != Stage::Open));
+        let since = last.and_then(|(_, now)| {
+            now.since.filter(|_| !matches!(now.stage, Stage::Open | Stage::TooLate))
+        });
         let (tell, ask) = watch::channel(Ask { stage: Stage::Asking, at: Instant::now(), since });
         begin(Asking(tell));
         all.insert(attempt.clone(), ask.clone());
@@ -93,6 +115,11 @@ impl Asking {
 
     pub fn stage(&self, stage: Stage) {
         self.0.send_modify(|ask| (ask.stage, ask.at) = (stage, Instant::now()));
+    }
+
+    /// The service was busy with another clip for so long. It was not silent then.
+    pub fn was_busy(&self, long: Duration) {
+        self.0.send_modify(|ask| ask.since = ask.since.map(|since| since + long));
     }
 
     pub fn since(&self, since: Option<Instant>) {
@@ -162,5 +189,20 @@ mod tests {
             asks.ask(&attempt(1), |_| is_new = true);
             assert_eq!(is_new, is_asked_anew, "{stage:?} {minutes}");
         }
+    }
+
+    #[test]
+    fn time_in_which_the_service_was_busy_is_no_silence() {
+        let asks = Asks::default();
+        let mut asking = None;
+        asks.ask(&attempt(1), |new| asking = Some(new));
+        let asking = asking.unwrap();
+        asking.was_busy(Duration::from_mins(9));
+        assert_eq!(asking.now().since, None, "nobody was asked yet");
+        asking.since(Instant::now().checked_sub(Duration::from_mins(11)));
+        assert!(asking.now().is_silent(Duration::from_mins(10)));
+        asking.was_busy(Duration::from_mins(9));
+        assert!(!asking.now().is_silent(Duration::from_mins(10)));
+        assert!(asking.now().is_silent(Duration::from_mins(2)));
     }
 }
