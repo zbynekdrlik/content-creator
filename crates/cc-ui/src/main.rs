@@ -1,0 +1,91 @@
+//! The page: a list of clips, and one clip with its video and a card for each service.
+
+mod card;
+mod clip;
+mod list;
+mod server;
+mod words;
+
+use cc_core::api;
+use leptos::prelude::*;
+
+/// What the server told last, for every part of the page.
+#[derive(Clone, Copy)]
+struct Told {
+    clips: RwSignal<Option<api::Clips>>,
+    /// Why there is nothing newer.
+    trouble: RwSignal<Option<String>>,
+}
+
+impl Told {
+    async fn load(self) {
+        match server::clips().await {
+            Ok(clips) => {
+                self.trouble.set(None);
+                self.clips.set(Some(clips));
+            }
+            Err(error) => self.trouble.set(Some(error)),
+        }
+    }
+
+    /// The server answered with the clip as it is now.
+    fn put(self, new: api::Clip) {
+        self.clips.update(|clips| {
+            let all = clips.iter_mut().flat_map(|clips| &mut clips.clips);
+            if let Some(old) = all.into_iter().find(|clip| clip.slug == new.slug) {
+                *old = new;
+            }
+        });
+    }
+}
+
+/// `#/<slug>` is a clip, anything else the list. So the phone's own key "back" works.
+fn slug_in_address() -> Option<String> {
+    let hash = window().location().hash().unwrap_or_default();
+    hash.strip_prefix("#/").filter(|slug| !slug.is_empty()).map(Into::into)
+}
+
+#[component]
+fn Page() -> impl IntoView {
+    let told = Told { clips: RwSignal::new(None), trouble: RwSignal::new(None) };
+    provide_context(told);
+    provide_context(card::Unsaved::default());
+    leptos::task::spawn_local(server::follow(move || told.load()));
+
+    let version = RwSignal::new(String::new());
+    leptos::task::spawn_local(async move {
+        if let Ok(status) = server::status().await {
+            version.set(format!("v{}", status.version));
+        }
+    });
+
+    let address = RwSignal::new(slug_in_address());
+    let _ = window_event_listener(leptos::ev::hashchange, move |_| {
+        address.set(slug_in_address());
+        window().scroll_to_with_x_and_y(0.0, 0.0);
+    });
+    let who = move || told.clips.with(|clips| clips.as_ref().map(|clips| clips.who.clone()));
+    let trouble = move || {
+        told.trouble.get().map(|words| view! { <p class="trouble" role="alert">{words}</p> })
+    };
+
+    view! {
+        {trouble}
+        <main>
+            {move || match address.get() {
+                Some(slug) => view! { <clip::ClipPage slug /> }.into_any(),
+                None => view! { <list::List /> }.into_any(),
+            }}
+        </main>
+        <footer>
+            <span>{who}</span>
+            <span class="version">{version}</span>
+        </footer>
+    }
+}
+
+fn main() {
+    console_error_panic_hook::set_once();
+    wstack_look::page::look();
+    mount_to_body(Page);
+}

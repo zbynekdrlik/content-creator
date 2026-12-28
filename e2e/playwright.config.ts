@@ -1,0 +1,68 @@
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { defineConfig, devices } from '@playwright/test';
+
+// Before this: `trunk build` in crates/cc-ui and `cargo build -p cc-server -p cc-fake`.
+const PORT = Number(process.env.E2E_PORT ?? 18960);
+const FAKE = PORT + 1;
+const WITHOUT_ACCOUNTS = PORT + 2;
+
+// The workers read this file too, and have to find the same folder.
+process.env.E2E_FOLDER ??= mkdtempSync(join(tmpdir(), 'content-creator-e2e-'));
+const folder = process.env.E2E_FOLDER;
+process.env.E2E_FAKE = `http://127.0.0.1:${FAKE}`;
+process.env.E2E_WITHOUT_ACCOUNTS = `http://127.0.0.1:${WITHOUT_ACCOUNTS}`;
+
+if (process.env.TEST_WORKER_INDEX === undefined) {
+  mkdirSync(join(folder, 'clips'), { recursive: true });
+  process.on('exit', () => rmSync(folder, { recursive: true, force: true }));
+  // No recording of anybody. VP9, because the browser of the tests has no H.264.
+  execFileSync('ffmpeg', [
+    '-v', 'error', '-y',
+    '-f', 'lavfi', '-i', 'testsrc2=size=360x640:rate=30:duration=4',
+    '-f', 'lavfi', '-i', 'sine=frequency=440:duration=4',
+    '-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-cpu-used', '8', '-c:a', 'libopus',
+    '-movflags', '+faststart', join(folder, 'test.mp4'),
+  ]);
+}
+
+const bin = '../target/debug';
+const server = (port: number, more: Record<string, string>) => ({
+  command: `${bin}/cc-server`,
+  url: `http://127.0.0.1:${port}/api/status`,
+  reuseExistingServer: false,
+  env: {
+    CC_PORT: String(port),
+    CC_LOCAL_DEV: 'Manažérka',
+    CC_CLIPS: join(folder, 'clips'),
+    CC_DATA: join(folder, `data-${port}`),
+    CC_PAGE: '../crates/cc-ui/dist',
+    // Every service at the fake; see `Settings::all_at`.
+    CC_SERVICES_AT: `http://127.0.0.1:${FAKE}`,
+    ...more,
+  },
+});
+
+export default defineConfig({
+  testDir: 'tests',
+  forbidOnly: true,
+  // How the fake behaves is one setting for all.
+  workers: 1,
+  timeout: 30_000,
+  use: { baseURL: `http://127.0.0.1:${PORT}`, trace: 'retain-on-failure', locale: 'sk-SK' },
+  projects: [
+    { name: 'phone', use: { ...devices['Pixel 7'] } },
+    { name: 'desktop', use: { ...devices['Desktop Chrome'] } },
+  ],
+  webServer: [
+    {
+      command: `${bin}/cc-fake ${FAKE} ${join(folder, 'accounts')}`,
+      url: `http://127.0.0.1:${FAKE}/fake/published`,
+      reuseExistingServer: false,
+    },
+    server(PORT, { CC_ACCOUNTS: join(folder, 'accounts') }),
+    server(WITHOUT_ACCOUNTS, {}),
+  ],
+});

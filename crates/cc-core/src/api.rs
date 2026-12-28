@@ -1,0 +1,104 @@
+//! What the server and the page say to each other, as JSON.
+
+use serde::{Deserialize, Serialize};
+
+use crate::{Refusal, Service, State, Text};
+
+/// `GET /api/status`
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Status {
+    pub version: String,
+}
+
+/// `GET /api/clips`
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Clips {
+    /// Who is at the page.
+    pub who: String,
+    pub clips: Vec<Clip>,
+}
+
+/// One clip; also `GET /api/clips/{slug}`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Clip {
+    pub slug: String,
+    pub title: String,
+    /// `clip.json` is not there or cannot be read. Such a clip has no posts.
+    pub is_broken: bool,
+    pub posts: Vec<Post>,
+}
+
+/// A clip on one service.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Post {
+    pub service: Service,
+    pub is_connected: bool,
+    pub state: State,
+    pub text: Text,
+    pub link: Option<String>,
+    /// What there is to say about the last try, for the person.
+    pub note: Option<String>,
+    /// What the service itself answered, for whoever mends it.
+    pub answer: Option<String>,
+}
+
+/// `PUT /api/clips/{slug}/{service}`
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Save {
+    /// The text the change began from: nobody overwrites what somebody else saved meanwhile.
+    pub seen: Text,
+    pub text: Text,
+}
+
+/// `POST /api/clips/{slug}/{service}/publish`
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Press {
+    /// The text on the page. Only what the person has seen goes out.
+    pub seen: Text,
+}
+
+/// `POST /api/clips/{slug}/{service}/looked`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Looked {
+    pub is_there: bool,
+}
+
+/// Why the server did not do it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "why", content = "what", rename_all = "lowercase")]
+pub enum Error {
+    /// Without a valid login.
+    Login,
+    NotFound,
+    State(Refusal),
+    /// Somebody saved another text meanwhile.
+    Changed,
+    NotConnected,
+    /// The text breaks a rule of the service.
+    Text(String),
+    Server,
+}
+
+impl Error {
+    /// For the person at the page.
+    #[must_use]
+    pub fn words(&self) -> String {
+        match self {
+            Self::Login => "Prihlásenie vypršalo. Načítajte stránku znova.".into(),
+            Self::NotFound => "Tento klip už na serveri nie je.".into(),
+            Self::State(Refusal::AlreadyPublishing) => "Klip sa už zverejňuje.".into(),
+            Self::State(Refusal::AlreadyPublished) => "Klip je už zverejnený.".into(),
+            Self::State(Refusal::LookFirst) => {
+                "Najprv sa pozrite na účet, či tam klip už nie je.".into()
+            }
+            Self::State(Refusal::NothingToConfirm) => "Stav klipu sa medzitým zmenil.".into(),
+            Self::Changed => {
+                "Text medzitým zmenil niekto iný. Skopírujte si svoje zmeny a načítajte stránku znova."
+                    .into()
+            }
+            Self::NotConnected => "Účet nie je pripojený.".into(),
+            Self::Text(words) => words.clone(),
+            Self::Server => "Na serveri nastala chyba. Skúste to o chvíľu znova.".into(),
+        }
+    }
+}
