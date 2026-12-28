@@ -6,62 +6,91 @@ use std::time::Duration;
 
 use cc_core::Text;
 
-use crate::http::{Answer, LONG, SHORT, Silence, send, with_part};
-use crate::meta::{Graph, failure, is_not_ready, is_surely_refused};
-use crate::{
-    Done, Failure, Keep, Look, Note, Publish, Tools, Video, Why, kept, permissions, untouched,
-};
+use crate::http::{Answer, SHORT, send, send_out};
+use crate::meta::{Graph, is_not_ready};
+use crate::proof::{Before, Failure, NotOut, Trouble, Why};
+use crate::{Done, Keep, Look, Note, Publish, Tools, Video, kept, permissions};
 
-/// How often it is published when Instagram says that the video is not ready after all.
+/// How often it is published when Instagram says that the video is not ready after all. It is the
+/// same container each time, and one container is one post.
 const TRIES: usize = 3;
 
 pub struct Instagram<'a>(pub Graph<'a>);
 
+/// Whether the container can be published.
+enum Ready {
+    Yes,
+    /// The status has said more than was asked for.
+    Said(Result<Done, NotOut>),
+    /// Not yet, after all the patience.
+    No(Trouble),
+}
+
 impl Instagram<'_> {
-    /// `EXPIRED`, `ERROR`, `FINISHED`, `IN_PROGRESS` or `PUBLISHED`, with the words to it.
-    async fn state(&self, token: &str, container: &str) -> Result<(String, String), Failure> {
+    async fn state(&self, token: &str, container: &str) -> Result<Answer, Trouble> {
         let at = format!("{}/{container}", self.tools().settings.graph);
         let request = self.tools().http.get(at).query(&[("fields", "status_code,status")]);
-        let told = self.0.ask(token, request).await?;
-        let code = told["status_code"].as_str().unwrap_or_default().to_owned();
-        Ok((code, told.to_string()))
+        self.0.ask(token, request).await
     }
 
     async fn link(&self, token: &str, media: &str) -> Option<String> {
         let at = format!("{}/{media}", self.tools().settings.graph);
         // https://developers.facebook.com/docs/instagram-platform/reference/instagram-media
         let request = self.tools().http.get(at).query(&[("fields", "permalink")]);
-        self.0.ask(token, request).await.ok()?["permalink"].as_str().map(Into::into)
+        let told = self.0.ask(token, request).await.ok()?.json();
+        told["permalink"].as_str().map(Into::into)
     }
 
     /// Until Instagram has worked on the video. One question without an answer is no reason to
     /// begin the whole upload anew.
-    async fn ready(&self, token: &str, container: &str) -> Result<(), Failure> {
-        let mut last = Failure::certain(Why::Unreachable, "");
+    async fn ready(&self, token: &str, container: &str) -> Ready {
+        let mut last = Trouble::new(Why::Unreachable, "");
         for _ in 0..Self::PACE.1 {
-            match self.state(token, container).await {
-                Ok((code, told)) => match &*code {
-                    "FINISHED" => return Ok(()),
-                    "ERROR" | "EXPIRED" => return Err(Failure::certain(Why::Refused, told)),
-                    _ => last = Failure::certain(Why::Unreachable, told),
+            last = match self.state(token, container).await {
+                Ok(status) if status.json()["status_code"] == "FINISHED" => return Ready::Yes,
+                Ok(status) => match read(&status) {
+                    Look::Out(done) => return Ready::Said(Ok(done)),
+                    Look::Not(not_out) => return Ready::Said(Err(not_out)),
+                    Look::Open(told) => Trouble::new(Why::Unreachable, told),
                 },
-                Err(failure) if failure.why == Why::Unreachable => last = failure,
-                Err(failure) => return Err(failure),
-            }
+                Err(trouble) if trouble.why == Why::Unreachable => trouble,
+                Err(trouble) => return Ready::No(trouble),
+            };
             tokio::time::sleep(self.tools().settings.wait(Self::PACE.0)).await;
         }
-        Err(last)
+        Ready::No(last)
     }
 
-    async fn out(&self, token: &str, container: &str, answer: Answer) -> Result<Done, Failure> {
-        let told = answer.json();
-        let Some(media) = told["id"].as_str() else {
-            return self.look(token, container, answer.told()).await;
+    async fn prepare(
+        &self,
+        token: &str,
+        video: &Video,
+        text: &Text,
+        keep: Keep<'_>,
+    ) -> Result<String, Trouble> {
+        let Tools { http, settings, .. } = self.tools();
+        let at = format!("{}/{}/media", settings.graph, self.0.account.account_id);
+        let begin = http.post(at).form(&[
+            ("media_type", "REELS"),
+            ("upload_type", "resumable"),
+            ("caption", &text.text),
+        ]);
+        let begun = self.0.ask(token, begin).await?;
+        let Some(container) = begun.json()["id"].as_str().map(ToOwned::to_owned) else {
+            return Err(Trouble::new(Why::Refused, begun.told()));
         };
-        // https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media_publish
-        let note = (told["config_issue"] == "CAPTION_NOT_ATTACHED").then_some(Note::NoCaption);
-        Ok(Done { link: self.link(token, media).await, note, answer: answer.told() })
+        kept(keep, &container)?;
+        let at = format!("{}/{container}", settings.instagram_upload);
+        self.0.upload(token, at, video).await?;
+        Ok(container)
     }
+}
+
+fn read(status: &Answer) -> Look {
+    if status.json()["status_code"] == "PUBLISHED" {
+        return Look::Out(Done { link: None, note: None, answer: status.told() });
+    }
+    NotOut::instagram(status).map_or_else(|| Look::Open(status.told()), Look::Not)
 }
 
 impl Publish for Instagram<'_> {
@@ -72,78 +101,73 @@ impl Publish for Instagram<'_> {
         self.0.tools
     }
 
-    async fn token(&self) -> Result<String, Failure> {
+    async fn token(&self) -> Result<String, Trouble> {
         self.0.token(&permissions::INSTAGRAM).await
     }
 
     async fn publish(
         &self,
+        before: Before,
         token: &str,
         video: &Video,
         text: &Text,
         keep: Keep<'_>,
     ) -> Result<Done, Failure> {
-        let Tools { http, settings, .. } = self.tools();
-        let account = format!("{}/{}", settings.graph, self.0.account.account_id);
-
-        let begin = http.post(format!("{account}/media")).form(&[
-            ("media_type", "REELS"),
-            ("upload_type", "resumable"),
-            ("caption", &text.text),
-        ]);
-        let begun = self.0.ask(token, begin).await?;
-        let Some(container) = begun["id"].as_str() else {
-            return Err(Failure::certain(Why::Refused, begun.to_string()));
+        let container = match self.prepare(token, video, text, keep).await {
+            Ok(container) => container,
+            Err(trouble) => return Err(before.failure(trouble)),
         };
-        kept(keep, container)?;
+        let Tools { http, settings, .. } = self.tools();
+        let at = format!("{}/{}/media_publish", settings.graph, self.0.account.account_id);
 
-        let upload = http
-            .post(format!("{}/{container}", settings.instagram_upload))
-            .header("Authorization", format!("OAuth {token}"))
-            .header("offset", 0)
-            .header("file_size", video.size());
-        let upload = with_part(upload, video, 0, video.size());
-        let answer = send(upload, LONG).await.map_err(Silence::failure)?;
-        if !answer.is_good() || answer.json()["success"] != true {
-            return Err(failure(&answer));
-        }
-        untouched(video)?;
-
-        let mut last = Failure::certain(Why::Refused, "");
+        let mut before = Some(before);
+        let mut refusal = String::new();
         for _ in 0..TRIES {
-            self.ready(token, container).await?;
-            let publish = http
-                .post(format!("{account}/media_publish"))
-                .bearer_auth(token)
-                .form(&[("creation_id", container)]);
-            let answer = match send(publish, SHORT).await {
-                Ok(answer) if answer.is_good() => return self.out(token, container, answer).await,
-                Ok(answer) => answer,
-                Err(silence) if silence.is_unsent => return Err(silence.failure()),
-                Err(silence) => return self.look(token, container, silence.what).await,
-            };
-            // Whatever it says, the container knows better.
-            match self.look_once(token, container).await {
-                Look::Out(done) => return Ok(done),
-                Look::Not(failure) => return Err(failure),
-                // Nothing is out, and the container is still good.
-                Look::Open(_) if is_not_ready(&answer) => last = failure(&answer),
-                Look::Open(_) if is_surely_refused(&answer) => return Err(failure(&answer)),
-                Look::Open(_) => return self.look(token, container, answer.told()).await,
+            match self.ready(token, &container).await {
+                Ready::Yes => {}
+                Ready::Said(said) => return Ok(said?),
+                Ready::No(trouble) => {
+                    return Err(match &before {
+                        Some(before) => before.failure(trouble),
+                        None => trouble.into(),
+                    });
+                }
             }
+            let request =
+                http.post(&at).bearer_auth(token).form(&[("creation_id", container.as_str())]);
+            let answer = match before.take() {
+                Some(before) => send_out(before, request).await,
+                None => send(request, SHORT).await.map_err(|trouble| (None, trouble)),
+            };
+            refusal = match answer {
+                Ok(answer) if answer.is_good() => {
+                    let told = answer.json();
+                    let Some(media) = told["id"].as_str() else {
+                        return self.look(token, &container, answer.told()).await;
+                    };
+                    // https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media_publish
+                    let is_bare = told["config_issue"] == "CAPTION_NOT_ATTACHED";
+                    let note = is_bare.then_some(Note::NoCaption);
+                    let link = self.link(token, media).await;
+                    return Ok(Done { link, note, answer: answer.told() });
+                }
+                Err((Some(before), trouble)) => return Err(before.failure(trouble)),
+                Err((None, trouble)) => {
+                    return self.look(token, &container, trouble.answer).await;
+                }
+                Ok(answer) if is_not_ready(&answer) => answer.told(),
+                // Whatever it says, only the container knows.
+                Ok(answer) => return self.look(token, &container, answer.told()).await,
+            };
             tokio::time::sleep(settings.wait(Duration::from_secs(10))).await;
         }
-        Err(last)
+        self.look(token, &container, refusal).await
     }
 
     async fn look_once(&self, token: &str, container: &str) -> Look {
         match self.state(token, container).await {
-            Ok((code, told)) => match &*code {
-                "PUBLISHED" => Look::Out(Done { link: None, note: None, answer: told }),
-                "ERROR" | "EXPIRED" => Look::Not(Failure::certain(Why::Refused, told)),
-                _ => Look::Open(told),
-            },
-            Err(failure) => Look::Open(failure.answer),
+            Ok(status) => read(&status),
+            Err(trouble) => Look::Open(trouble.answer),
         }
     }
 }

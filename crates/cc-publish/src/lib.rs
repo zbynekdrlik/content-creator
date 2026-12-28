@@ -1,7 +1,7 @@
 //! One trait, four services.
 //!
-//! The one thing that matters here is what a failure says: `is_certain` means that nothing is out,
-//! so another press is harmless. Whatever is not sure of that says so, and a person looks.
+//! The one thing that matters here is what a failure says: when it is certain, nothing is out and
+//! another press is harmless. How that can be said is in the module `proof`, and nowhere else.
 //!
 //! There is no call that deletes or changes anything at a service, and a test holds the list of all
 //! calls that there are.
@@ -13,6 +13,7 @@ mod http;
 mod instagram;
 mod meta;
 mod permissions;
+mod proof;
 mod secrets;
 mod tiktok;
 mod video;
@@ -28,6 +29,8 @@ use tokio::sync::Mutex;
 
 use accounts::Accounts;
 pub use google_login::GoogleLogin;
+use proof::{Before, NotOut};
+pub use proof::{Failure, Trouble, Why};
 use secrets::Secrets;
 pub use video::{Video, Videos};
 
@@ -68,66 +71,10 @@ impl Note {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Failure {
-    /// Nothing is out, for sure.
-    pub is_certain: bool,
-    pub why: Why,
-    /// What the service answered, or what the network said.
-    pub answer: String,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Why {
-    /// The login to the account does not count any more.
-    Login,
-    /// The login may do more than publish.
-    TooMuch,
-    /// The login may not publish.
-    TooLittle,
-    /// The service does not want it.
-    Refused,
-    /// No answer, or one that says that the service is broken.
-    Unreachable,
-    /// The file on our side.
-    File,
-    /// Facebook takes no reel as long as this.
-    TooLong,
-}
-
-impl Why {
-    #[must_use]
-    pub const fn words(self) -> &'static str {
-        match self {
-            Self::Login => "Účet treba znova pripojiť.",
-            Self::TooMuch => {
-                "Pripojenie účtu smie viac než len nahrávať videá, preto sa nepoužije. Účet treba pripojiť znova iba s povolením na nahrávanie."
-            }
-            Self::TooLittle => {
-                "Pripojeniu účtu chýba povolenie na nahrávanie. Účet treba pripojiť znova."
-            }
-            Self::Refused => "Služba video odmietla.",
-            Self::Unreachable => "Služba neodpovedala.",
-            Self::File => "Súbor s videom sa nedá prečítať alebo sa počas odosielania zmenil.",
-            Self::TooLong => "Video je dlhšie ako 90 sekúnd a také Facebook ako reel neprijme.",
-        }
-    }
-}
-
-impl Failure {
-    fn certain(why: Why, answer: impl Into<String>) -> Self {
-        Self { is_certain: true, why, answer: answer.into() }
-    }
-
-    fn unknown(answer: impl Into<String>) -> Self {
-        Self { is_certain: false, why: Why::Unreachable, answer: answer.into() }
-    }
-}
-
 /// What one question about a video that may be out has found.
 enum Look {
     Out(Done),
-    Not(Failure),
+    Not(NotOut),
     /// The service does not say yet, or did not answer.
     Open(String),
 }
@@ -150,11 +97,13 @@ trait Publish: Sync {
     fn tools(&self) -> Tools<'_>;
 
     /// A token whose permissions were asked for and are neither more nor less than they should be.
-    fn token(&self) -> impl Future<Output = Result<String, Failure>> + Send;
+    fn token(&self) -> impl Future<Output = Result<String, Trouble>> + Send;
 
-    /// `keep` is called before anything can be seen by others.
+    /// `keep` is called before anything can be seen by others, and `before` is given away with the
+    /// step that puts the video out.
     fn publish(
         &self,
+        before: Before,
         token: &str,
         video: &Video,
         text: &Text,
@@ -172,30 +121,30 @@ trait Publish: Sync {
         lost: String,
     ) -> impl Future<Output = Result<Done, Failure>> + Send {
         async move {
-            let mut last = lost;
+            let mut last = String::new();
             for _ in 0..Self::PACE.1 {
                 match self.look_once(token, place).await {
                     Look::Out(done) => return Ok(done),
-                    Look::Not(failure) => return Err(failure),
+                    Look::Not(not_out) => return Err(not_out.into()),
                     Look::Open(told) => last = told,
                 }
                 tokio::time::sleep(self.tools().settings.wait(Self::PACE.0)).await;
             }
-            Err(Failure::unknown(last))
+            Err(Failure::unknown(format!("{lost} {last}").trim()))
         }
     }
 }
 
-/// `keep`, in the words of a failure: nothing goes out that could not be found again.
-fn kept(keep: Keep, place: &str) -> Result<(), Failure> {
-    keep(place).map_err(|error| Failure::certain(Why::File, format!("not written down: {error}")))
+/// Nothing goes out that could not be found again.
+fn kept(keep: Keep, place: &str) -> Result<(), Trouble> {
+    keep(place).map_err(|error| Trouble::new(Why::File, format!("not written down: {error}")))
 }
 
-fn untouched(video: &Video) -> Result<(), Failure> {
+fn untouched(video: &Video) -> Result<(), Trouble> {
     if video.is_untouched() {
         Ok(())
     } else {
-        Err(Failure::certain(Why::File, "the video was changed while it was uploaded"))
+        Err(Trouble::new(Why::File, "the video was changed while it was uploaded"))
     }
 }
 
@@ -286,7 +235,7 @@ pub struct Services {
 /// Makes the client of a service from its login and runs `$run` with it.
 macro_rules! with_client {
     ($services:ident, $service:ident, $tools:ident, $client:ident => $run:expr) => {{
-        let gone = || Failure::certain(Why::Login, "the account is not connected");
+        let gone = || Trouble::new(Why::Login, "the account is not connected");
         let accounts = &$services.accounts;
         match $service {
             Service::Youtube => {
@@ -346,16 +295,29 @@ impl Services {
         }
     }
 
+    fn usable(&self, service: Service) -> Result<(), Trouble> {
+        let why = match self.connection(service) {
+            Connection::ByHand => "this service is switched off",
+            Connection::None => "the account is not connected",
+            // One that was refused is asked again: it may have been connected anew.
+            Connection::Ready | Connection::Refused(_) => return Ok(()),
+        };
+        Err(Trouble::new(Why::Login, why))
+    }
+
     /// Asks what the login may do, and remembers one that may do too much or too little.
     ///
     /// # Errors
     /// When the login is not to be used.
-    pub async fn check(&self, service: Service) -> Result<(), Failure> {
-        self.run(service, async |tools| {
+    pub async fn check(&self, service: Service) -> Result<(), Trouble> {
+        let (_alone, secrets) = (self.busy[service as usize].lock().await, Secrets::default());
+        let tools = self.tools(&secrets);
+        let check = async {
+            self.usable(service)?;
             with_client!(self, service, tools, client => self.token(service, &client).await)?;
             Ok(())
-        })
-        .await
+        };
+        check.await.map_err(|trouble: Trouble| trouble.cleaned(&secrets))
     }
 
     /// Sends the clip out. It may take minutes. `keep` gets what [`Self::look`] needs later; it
@@ -370,14 +332,22 @@ impl Services {
         text: &Text,
         keep: Keep<'_>,
     ) -> Result<Done, Failure> {
-        let result = self
-            .run(service, async |tools| {
-                with_client!(self, service, tools, client => {
-                    let token = self.token(service, &client).await?;
-                    client.publish(&token, video, text, keep).await
-                })
+        let (_alone, secrets) = (self.busy[service as usize].lock().await, Secrets::default());
+        let tools = self.tools(&secrets);
+        // The only one for this press.
+        let before = Before::new();
+        let publish = async {
+            if let Err(trouble) = self.usable(service) {
+                return Err(before.failure(trouble));
+            }
+            with_client!(self, service, tools, client => {
+                match self.token(service, &client).await {
+                    Ok(token) => client.publish(before, &token, video, text, keep).await,
+                    Err(trouble) => Err(before.failure(trouble)),
+                }
             })
-            .await;
+        };
+        let result = cleaned(publish.await, &secrets);
         match &result {
             Ok(done) => tracing::info!(service = service.key(), ?done, "published"),
             Err(failure) => tracing::warn!(service = service.key(), ?failure, "not published"),
@@ -385,80 +355,73 @@ impl Services {
         result
     }
 
-    /// Whether a video that was on its way is out: once, or until the service says something.
+    /// Whether a video that was on its way is out, until the service says something.
     ///
     /// # Errors
-    /// As [`Self::publish`].
-    pub async fn look(
+    /// Certain only when the service says that it is not out. Trouble of our own, such as a login
+    /// that is gone, is unknown.
+    pub async fn look(&self, service: Service, place: &str) -> Result<Done, Failure> {
+        let _alone = self.busy[service as usize].lock().await;
+        self.look_alone(service, place, true).await
+    }
+
+    /// The same with one question, for somebody who waits. Nothing when the service is busy with
+    /// another clip and was not asked.
+    pub async fn look_now(&self, service: Service, place: &str) -> Option<Result<Done, Failure>> {
+        let _alone = self.busy[service as usize].try_lock().ok()?;
+        Some(self.look_alone(service, place, false).await)
+    }
+
+    async fn look_alone(
         &self,
         service: Service,
         place: &str,
         is_patient: bool,
     ) -> Result<Done, Failure> {
-        self.run(service, async |tools| {
+        let secrets = Secrets::default();
+        let tools = self.tools(&secrets);
+        let look = async {
+            self.usable(service)?;
             with_client!(self, service, tools, client => {
-                let open = |failure: Failure| Failure::unknown(failure.answer);
-                let token = self.token(service, &client).await.map_err(open)?;
+                let token = self.token(service, &client).await?;
                 if is_patient {
-                    client.look(&token, place, String::new()).await
-                } else {
-                    match client.look_once(&token, place).await {
-                        Look::Out(done) => Ok(done),
-                        Look::Not(failure) => Err(failure),
-                        Look::Open(told) => Err(Failure::unknown(told)),
-                    }
+                    return client.look(&token, place, String::new()).await;
+                }
+                match client.look_once(&token, place).await {
+                    Look::Out(done) => Ok(done),
+                    Look::Not(not_out) => Err(not_out.into()),
+                    Look::Open(told) => Err(Failure::unknown(told)),
                 }
             })
-        })
-        .await
+        };
+        cleaned(look.await, &secrets)
     }
 
-    async fn token(&self, service: Service, client: &impl Publish) -> Result<String, Failure> {
+    async fn token(&self, service: Service, client: &impl Publish) -> Result<String, Trouble> {
         let token = client.token().await;
         let mut refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
         match &token {
-            Err(failure) if matches!(failure.why, Why::TooMuch | Why::TooLittle) => {
-                refused.insert(service, (self.accounts.written(service), failure.why));
+            Err(trouble) if matches!(trouble.why, Why::TooMuch | Why::TooLittle) => {
+                refused.insert(service, (self.accounts.written(service), trouble.why));
             }
-            _ => {
+            // An answer that says nothing about the permissions changes nothing.
+            Err(_) => {}
+            Ok(_) => {
                 refused.remove(&service);
             }
         }
         token
     }
 
-    /// One at a time, and no secret in what comes out.
-    async fn run<T: Cleaned>(
-        &self,
-        service: Service,
-        work: impl AsyncFnOnce(Tools) -> Result<T, Failure>,
-    ) -> Result<T, Failure> {
-        if self.connection(service) == Connection::ByHand {
-            return Err(Failure::certain(Why::Login, "this service is switched off"));
-        }
-        let _alone = self.busy[service as usize].lock().await;
-        let secrets = Secrets::default();
-        let tools = Tools { http: &self.http, settings: &self.settings, secrets: &secrets };
-        match work(tools).await {
-            Ok(done) => Ok(done.cleaned(&secrets)),
-            Err(failure) => {
-                let answer = secrets.clean(&failure.answer);
-                Err(Failure { answer, ..failure })
-            }
-        }
+    const fn tools<'a>(&'a self, secrets: &'a Secrets) -> Tools<'a> {
+        Tools { http: &self.http, settings: &self.settings, secrets }
     }
 }
 
-trait Cleaned {
-    fn cleaned(self, secrets: &Secrets) -> Self;
-}
-
-impl Cleaned for () {
-    fn cleaned(self, _: &Secrets) {}
-}
-
-impl Cleaned for Done {
-    fn cleaned(self, secrets: &Secrets) -> Self {
-        Self { answer: secrets.clean(&self.answer), ..self }
+/// No secret in what comes out.
+fn cleaned(result: Result<Done, Failure>, secrets: &Secrets) -> Result<Done, Failure> {
+    match result {
+        Ok(done) => Ok(Done { answer: secrets.clean(&done.answer), ..done }),
+        Err(failure) => Err(failure.cleaned(secrets)),
     }
 }

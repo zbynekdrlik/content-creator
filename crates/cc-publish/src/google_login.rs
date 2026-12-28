@@ -121,7 +121,7 @@ impl GoogleLogin {
             ("grant_type", "authorization_code"),
             ("redirect_uri", &self.redirect),
         ]);
-        let answer = send(request, SHORT).await.map_err(|silence| clean(silence.what))?;
+        let answer = send(request, SHORT).await.map_err(|trouble| clean(trouble.answer))?;
         let told = answer.json();
         let (Some(access), Some(refresh)) =
             (told["access_token"].as_str(), told["refresh_token"].as_str())
@@ -133,7 +133,7 @@ impl GoogleLogin {
         let tools = Tools { http: &http, settings: &self.settings, secrets: &secrets };
         let checked = youtube::check(tools, access).await;
         checked
-            .map_err(|failure| format!("{} ({})", failure.why.words(), clean(failure.answer)))?;
+            .map_err(|trouble| format!("{} ({})", trouble.why.words(), clean(trouble.answer)))?;
         let account = Google {
             client_id: self.client_id.clone(),
             client_secret: self.client_secret.clone(),

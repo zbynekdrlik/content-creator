@@ -36,13 +36,15 @@ fn Line(clip: api::Clip) -> impl IntoView {
     // A phone shows no picture of a video before it plays, unless it is asked for a moment of it.
     let version = clip.fingerprint.map(|v| format!("?v={v}")).unwrap_or_default();
     let picture = format!("/api/clips/{}/video{version}#t=1", clip.slug);
+    let picture = (!clip.is_gone).then_some(picture);
     view! {
         <a class="clip" href=format!("#/{}", clip.slug)>
             <video src=picture preload="metadata" muted playsinline tabindex="-1" aria-hidden="true"></video>
             <span class="about">
                 <strong>{clip.title}</strong>
                 {services.collect_view()}
-                {clip.is_broken.then_some(view! { <span class="problem">"Chýbajú texty ku klipu."</span> })}
+                {clip.is_gone.then_some(view! { <span class="problem">"Priečinok s klipom už na serveri nie je."</span> })}
+                {(clip.is_broken && !clip.is_gone).then_some(view! { <span class="problem">"Chýbajú texty ku klipu."</span> })}
             </span>
         </a>
     }

@@ -62,10 +62,17 @@ export class Clip {
   }
 }
 
-export const test = base.extend<{ clip: Clip }>({
+export const test = base.extend<{ clip: Clip; said: string[]; allow: (line: RegExp) => void }>({
+  said: async ({}, use) => use([]),
+  // A browser writes down every refusal of a server. Only a test that is about one allows it.
+  allow: async ({ said }, use) => {
+    const allowed: RegExp[] = [];
+    await use((line) => allowed.push(line));
+    const rest = said.filter((line) => !allowed.some((one) => one.test(line)));
+    said.splice(0, said.length, ...rest);
+  },
   // Every test ends with a clean console.
-  page: async ({ page }, use) => {
-    const said: string[] = [];
+  page: async ({ page, said }, use) => {
     page.on('console', (message) => {
       if (['error', 'warning'].includes(message.type())) said.push(message.text());
     });

@@ -1,23 +1,32 @@
 use std::time::Duration;
 
-use reqwest::header::{CONTENT_LENGTH, HeaderMap};
-use reqwest::{Body, RequestBuilder};
+use reqwest::RequestBuilder;
+use reqwest::header::HeaderMap;
 use serde_json::Value;
 
-use crate::{Failure, Video, Why};
+use crate::proof::{Before, Trouble, Why};
 
 /// For everything but a video.
 pub const SHORT: Duration = Duration::from_secs(60);
 /// A video of 300 MB at 2 Mbit/s takes 20 minutes.
 pub const LONG: Duration = Duration::from_secs(30 * 60);
 
+/// What a service has said. Nobody else can make one: it is what [`crate::proof`] believes.
 pub struct Answer {
-    pub status: u16,
-    pub headers: HeaderMap,
-    pub body: String,
+    status: u16,
+    headers: HeaderMap,
+    body: String,
 }
 
 impl Answer {
+    pub const fn status(&self) -> u16 {
+        self.status
+    }
+
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name)?.to_str().ok()
+    }
+
     pub const fn is_good(&self) -> bool {
         self.status >= 200 && self.status < 300
     }
@@ -36,32 +45,32 @@ impl Answer {
         format!("HTTP {}: {}", self.status, self.body)
     }
 
-    /// When it is no good answer in a step that puts nothing out.
-    pub fn failure(&self) -> Failure {
+    pub fn trouble(&self) -> Trouble {
         let why = match self.status {
             401 => Why::Login,
             500.. => Why::Unreachable,
             _ => Why::Refused,
         };
-        Failure::certain(why, self.told())
+        Trouble::new(why, self.told())
+    }
+
+    #[cfg(test)]
+    pub fn for_test(status: u16, headers: &[(&'static str, &str)], body: &str) -> Self {
+        let headers = headers.iter().map(|(name, value)| {
+            (reqwest::header::HeaderName::from_static(name), value.parse().unwrap())
+        });
+        Self { status, headers: headers.collect(), body: body.into() }
     }
 }
 
 /// There is no answer.
-pub struct Silence {
+struct Silence {
     /// The request never left.
-    pub is_unsent: bool,
-    pub what: String,
+    is_unsent: bool,
+    what: String,
 }
 
-impl Silence {
-    /// In a step that puts nothing out.
-    pub fn failure(self) -> Failure {
-        Failure::certain(Why::Unreachable, self.what)
-    }
-}
-
-pub async fn send(request: RequestBuilder, within: Duration) -> Result<Answer, Silence> {
+async fn exchange(request: RequestBuilder, within: Duration) -> Result<Answer, Silence> {
     let silent = |error: reqwest::Error| {
         // An address may have a token in it.
         let error = error.without_url();
@@ -72,17 +81,29 @@ pub async fn send(request: RequestBuilder, within: Duration) -> Result<Answer, S
     let answer = request.timeout(within).send().await.map_err(silent)?;
     let (status, headers) = (answer.status().as_u16(), answer.headers().clone());
     // An answer that breaks off in the middle is none.
-    let body = answer.text().await.map_err(|e| Silence { is_unsent: false, ..silent(e) })?;
+    let body = answer.text().await.map_err(silent)?;
     Ok(Answer { status, headers, body })
 }
 
-/// Sends, in a step that puts nothing out: whatever goes wrong is certain.
-pub async fn ask(request: RequestBuilder) -> Result<Answer, Failure> {
-    let answer = send(request, SHORT).await.map_err(Silence::failure)?;
-    if answer.is_good() { Ok(answer) } else { Err(answer.failure()) }
+pub async fn send(request: RequestBuilder, within: Duration) -> Result<Answer, Trouble> {
+    let answer = exchange(request, within).await;
+    answer.map_err(|silence| Trouble::new(Why::Unreachable, silence.what))
 }
 
-/// Puts `length` bytes of the video from `from` into the request.
-pub fn with_part(request: RequestBuilder, video: &Video, from: u64, length: u64) -> RequestBuilder {
-    request.header(CONTENT_LENGTH, length).body(Body::wrap_stream(video.part(from, length)))
+/// Sends the request that puts a video out, and so takes the proof that it is not. It comes back
+/// only when there was no connection, so that nothing has left.
+pub async fn send_out(
+    before: Before,
+    request: RequestBuilder,
+) -> Result<Answer, (Option<Before>, Trouble)> {
+    exchange(request, SHORT).await.map_err(|silence| {
+        let trouble = Trouble::new(Why::Unreachable, silence.what);
+        (silence.is_unsent.then_some(before), trouble)
+    })
+}
+
+/// Only a good answer.
+pub async fn ask(request: RequestBuilder) -> Result<Answer, Trouble> {
+    let answer = send(request, SHORT).await?;
+    if answer.is_good() { Ok(answer) } else { Err(answer.trouble()) }
 }

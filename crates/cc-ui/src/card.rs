@@ -78,10 +78,19 @@ pub fn Card(
     let answered = move |answer: Result<api::Clip, String>| {
         match answer {
             Ok(clip) => told.put(clip),
-            Err(words) => trouble.set(Some(words)),
+            Err(words) => {
+                trouble.set(Some(words));
+                // The server knows something that the page does not, such as another video.
+                spawn_local(told.load());
+            }
         }
         is_busy.set(false);
     };
+    // Whoever begins to watch the new video knows what this was about.
+    Effect::new(move |_| {
+        watched.track();
+        trouble.set(None);
+    });
     let begin = move || {
         trouble.set(None);
         !is_busy.try_update(|busy| std::mem::replace(busy, true)).unwrap_or(true)
@@ -245,7 +254,7 @@ pub fn Card(
             {faults}
             <ByHand slug=slug.get_value() service draft watched trouble />
             <Show when=move || is_open.get()>
-                <How service connection />
+                <How service connection post />
                 <Show when=move || is_changed.get()>
                     <p class="quiet">
                         "Zmeny nie sú uložené."
@@ -304,9 +313,19 @@ fn Outcome(service: Service, post: Memo<Option<api::Post>>, state: Memo<State>) 
 
 /// How the clip gets to the service, where it is not just the press.
 #[component]
-fn How(service: Service, connection: Memo<Connection>) -> impl IntoView {
+fn How(
+    service: Service,
+    connection: Memo<Connection>,
+    post: Memo<Option<api::Post>>,
+) -> impl IntoView {
     move || {
         let words = match connection.get() {
+            // The result of the last press has said it already.
+            Connection::Refused(why)
+                if post.with(|post| post.as_ref().is_some_and(|p| p.note.as_ref() == Some(&why))) =>
+            {
+                return ().into_any();
+            }
             Connection::Refused(why) => return view! { <p class="problem">{why}</p> }.into_any(),
             Connection::None => {
                 "Účet nie je pripojený. Zatiaľ sa dá zverejniť ručne: stiahnite video a skopírujte popis.".into()
@@ -345,7 +364,9 @@ fn ByHand(
         <div class="keys">
             {title}
             <Copy label="Kopírovať popis" draft what=|text| &text.text trouble />
-            <a class="ws-key" href=address download="">"Stiahnuť video"</a>
+            <Show when=move || watched.with(Option::is_some)>
+                <a class="ws-key" href=address.clone() download="">"Stiahnuť video"</a>
+            </Show>
         </div>
     }
 }

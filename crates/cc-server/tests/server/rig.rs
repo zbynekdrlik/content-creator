@@ -67,12 +67,23 @@ impl Rig {
 
     /// A server on what is in the folder.
     pub async fn start(door: Door, fake: Fake, settings: Settings, folder: TempDir) -> Self {
+        Self::waiting(door, fake, settings, folder, Duration::from_mins(30)).await
+    }
+
+    /// `look_after` is how long nobody can say that a video is not there.
+    pub async fn waiting(
+        door: Door,
+        fake: Fake,
+        settings: Settings,
+        folder: TempDir,
+        look_after: Duration,
+    ) -> Self {
         let at = folder.path();
         let services = Services::new(Some(at.join("accounts")), settings.clone()).unwrap();
         let addresses = [(Service::Facebook, ADDRESS.to_owned())].into();
         let store = Store::open(&at.join("data")).unwrap();
         let clips = Clips::new(at.join("clips"));
-        let app = App::new(door, clips, store, services, addresses, Duration::from_mins(30));
+        let app = App::new(door, clips, store, services, addresses, look_after);
         let base = listen(app.clone().router(&at.join("page"))).await;
         Self { fake, base, http: Client::new(), app, settings, folder }
     }
