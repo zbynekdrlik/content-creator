@@ -4,26 +4,21 @@
 //! - <https://developers.tiktok.com/doc/content-posting-api-reference-send-video-file>
 //! - <https://developers.tiktok.com/doc/content-posting-api-reference-get-video-status>
 
-use std::path::Path;
 use std::time::Duration;
 
-use cc_core::Text;
+use cc_core::{Service, Text};
 use reqwest::header::{CONTENT_RANGE, CONTENT_TYPE};
 use serde_json::{Value, json};
 
 use crate::accounts::{self, Accounts};
-use crate::http::{Answer, LONG, SHORT, Silence, send, size, with_part};
-use crate::{Done, Failure, Note, Publish, Settings, Why};
-
-/// The status may be asked for 30 times a minute.
-const EVERY: Duration = Duration::from_secs(5);
-const TIMES: usize = 60;
+use crate::http::{Answer, LONG, SHORT, Silence, send, with_part};
+use crate::permissions::{self, listed};
+use crate::{Done, Failure, Keep, Look, Note, Publish, Tools, Video, Why, kept, untouched};
 
 pub struct Tiktok<'a> {
-    pub http: &'a reqwest::Client,
-    pub settings: &'a Settings,
-    pub accounts: &'a Accounts,
-    pub account: accounts::Tiktok,
+    tools: Tools<'a>,
+    accounts: &'a Accounts,
+    account: accounts::Tiktok,
 }
 
 /// "Each chunk must be at least 5 MB and no larger than 64 MB", and the bytes that are left over
@@ -49,11 +44,40 @@ fn good(answer: &Answer) -> Result<Value, Failure> {
     Err(failure)
 }
 
-impl Tiktok<'_> {
-    /// Every use gives a new login and ends the old one, so the new one is written down first:
-    /// <https://developers.tiktok.com/docs/en/oauth-refresh-a-user-access-token>
+impl<'a> Tiktok<'a> {
+    pub fn new(tools: Tools<'a>, accounts: &'a Accounts, account: accounts::Tiktok) -> Self {
+        for secret in [&account.client_secret, &account.refresh_token] {
+            tools.secrets.add(secret);
+        }
+        Self { tools, accounts, account }
+    }
+
+    async fn ask(&self, token: &str, path: &str, body: &Value) -> Result<Value, Failure> {
+        let request = self
+            .tools
+            .http
+            .post(format!("{}{path}", self.tools.settings.tiktok))
+            .bearer_auth(token)
+            .header(CONTENT_TYPE, "application/json; charset=UTF-8")
+            .body(body.to_string());
+        good(&send(request, SHORT).await.map_err(Silence::failure)?)
+    }
+}
+
+impl Publish for Tiktok<'_> {
+    /// The status may be asked for 30 times a minute.
+    const PACE: (Duration, usize) = (Duration::from_secs(5), 60);
+
+    fn tools(&self) -> Tools<'_> {
+        self.tools
+    }
+
+    /// Every use gives a new login and ends the old one, so the new one is written down first. The
+    /// answer has the permissions too, `scope`, "a comma-separated list of the scopes the user
+    /// authorized": <https://developers.tiktok.com/docs/en/oauth-refresh-a-user-access-token>
     async fn token(&self) -> Result<String, Failure> {
-        let request = self.http.post(format!("{}/v2/oauth/token/", self.settings.tiktok)).form(&[
+        let at = format!("{}/v2/oauth/token/", self.tools.settings.tiktok);
+        let request = self.tools.http.post(at).form(&[
             ("client_key", &*self.account.client_key),
             ("client_secret", &self.account.client_secret),
             ("grant_type", "refresh_token"),
@@ -67,64 +91,63 @@ impl Tiktok<'_> {
         let (Some(access), Some(refresh)) =
             (told["access_token"].as_str(), told["refresh_token"].as_str())
         else {
-            let error = told["error"].as_str().unwrap_or("no token");
-            return Err(Failure::certain(Why::Login, format!("HTTP {}: {error}", answer.status)));
+            return Err(Failure::certain(Why::Login, answer.told()));
         };
+        self.tools.secrets.add(access);
+        self.tools.secrets.add(refresh);
         let new = accounts::Tiktok {
             client_key: self.account.client_key.clone(),
             client_secret: self.account.client_secret.clone(),
             refresh_token: refresh.into(),
         };
-        if let Err(error) = self.accounts.keep_tiktok(&new) {
+        if let Err(error) = self.accounts.keep(Service::Tiktok, &new) {
             tracing::error!(%error, "the new login of TikTok is lost, the account has to be connected again");
             return Err(Failure::certain(
                 Why::Login,
                 format!("the new login was not kept: {error}"),
             ));
         }
+        permissions::TIKTOK.check(&listed(told["scope"].as_str().unwrap_or_default()))?;
         Ok(access.into())
     }
 
-    async fn ask(&self, token: &str, path: &str, body: &Value) -> Result<Value, Failure> {
-        let request = self
-            .http
-            .post(format!("{}{path}", self.settings.tiktok))
-            .bearer_auth(token)
-            .header(CONTENT_TYPE, "application/json; charset=UTF-8")
-            .body(body.to_string());
-        good(&send(request, SHORT).await.map_err(Silence::failure)?)
-    }
-}
-
-impl Publish for Tiktok<'_> {
-    async fn publish(&self, video: &Path, _: &Text) -> Result<Done, Failure> {
-        let size = size(video).await?;
-        let token = self.token().await?;
+    async fn publish(
+        &self,
+        token: &str,
+        video: &Video,
+        _: &Text,
+        keep: Keep<'_>,
+    ) -> Result<Done, Failure> {
+        let size = video.size();
         let (chunk, count) = chunks(size);
-
         let source = json!({ "source_info": {
             "source": "FILE_UPLOAD",
             "video_size": size,
             "chunk_size": chunk,
             "total_chunk_count": count,
         }});
-        let begun = self.ask(&token, "/v2/post/publish/inbox/video/init/", &source).await?;
+        let begun = self.ask(token, "/v2/post/publish/inbox/video/init/", &source).await?;
         let (Some(id), Some(place)) = (begun["publish_id"].as_str(), begun["upload_url"].as_str())
         else {
             return Err(Failure::certain(Why::Refused, "no address for the video"));
         };
+        self.tools.secrets.add(place);
+        kept(keep, id)?;
 
         for number in 0..count {
             let from = number * chunk;
             let is_last = number + 1 == count;
             let length = if is_last { size - from } else { chunk };
+            if is_last {
+                untouched(video)?;
+            }
             let request = self
+                .tools
                 .http
                 .put(place)
                 .header(CONTENT_TYPE, "video/mp4")
                 .header(CONTENT_RANGE, format!("bytes {from}-{}/{size}", from + length - 1));
-            let request = with_part(request, video, from, length).await?;
-            match send(request, LONG).await {
+            match send(with_part(request, video, from, length), LONG).await {
                 Ok(answer) if answer.is_good() => {}
                 // The last one may have arrived: the status below tells.
                 Ok(answer) if is_last && answer.is_broken() => {}
@@ -133,27 +156,22 @@ impl Publish for Tiktok<'_> {
                 Err(silence) => return Err(silence.failure()),
             }
         }
+        self.look(token, id, String::new()).await
+    }
 
-        let mut last = String::new();
-        for _ in 0..TIMES {
-            tokio::time::sleep(self.settings.wait(EVERY)).await;
-            let about = json!({ "publish_id": id });
-            match self.ask(&token, "/v2/post/publish/status/fetch/", &about).await {
-                Ok(told) => match told["status"].as_str() {
-                    Some("SEND_TO_USER_INBOX") => {
-                        let (note, answer) = (Some(Note::InInbox), told.to_string());
-                        return Ok(Done { link: None, note, answer });
-                    }
-                    Some("PUBLISH_COMPLETE") => {
-                        return Ok(Done { link: None, note: None, answer: told.to_string() });
-                    }
-                    Some("FAILED") => return Err(Failure::certain(Why::Refused, told.to_string())),
-                    _ => last = told.to_string(),
-                },
-                Err(failure) => last = failure.answer,
-            }
+    async fn look_once(&self, token: &str, id: &str) -> Look {
+        let about = json!({ "publish_id": id });
+        let told = match self.ask(token, "/v2/post/publish/status/fetch/", &about).await {
+            Ok(told) => told,
+            Err(failure) => return Look::Open(failure.answer),
+        };
+        let done = |note| Look::Out(Done { link: None, note, answer: told.to_string() });
+        match told["status"].as_str() {
+            Some("SEND_TO_USER_INBOX") => done(Some(Note::InInbox)),
+            Some("PUBLISH_COMPLETE") => done(None),
+            Some("FAILED") => Look::Not(Failure::certain(Why::Refused, told.to_string())),
+            _ => Look::Open(told.to_string()),
         }
-        Err(Failure::unknown(last))
     }
 }
 

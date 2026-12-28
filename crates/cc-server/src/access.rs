@@ -10,8 +10,13 @@ use serde::Deserialize;
 use tokio::sync::Mutex;
 
 const HEADER: &str = "Cf-Access-Jwt-Assertion";
-/// Unknown keys make us ask Cloudflare again, but not more often than this.
+/// Unknown keys make us ask Cloudflare again, but not more often than this, also when it does not
+/// answer.
 const AGAIN: Duration = Duration::from_secs(60);
+/// Without any key nobody comes in, so it is tried sooner.
+const SOON: Duration = Duration::from_secs(5);
+/// A key that Cloudflare has taken back does not count for longer than this.
+const OLD: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Whose request it is.
 pub enum Door {
@@ -43,7 +48,22 @@ pub struct Access {
     team: String,
     audience: String,
     http: reqwest::Client,
-    keys: Mutex<Option<(JwkSet, Instant)>>,
+    keys: Mutex<Keys>,
+}
+
+#[derive(Default)]
+struct Keys {
+    all: Option<JwkSet>,
+    fetched: Option<Instant>,
+    /// Also when nothing came of it.
+    asked: Option<Instant>,
+}
+
+impl Keys {
+    fn find(&self, id: &str) -> Option<Result<DecodingKey, String>> {
+        let found = self.all.as_ref()?.find(id)?;
+        Some(DecodingKey::from_jwk(found).map_err(|error| error.to_string()))
+    }
 }
 
 #[derive(Deserialize)]
@@ -71,19 +91,20 @@ impl Access {
 
     /// Cloudflare changes its key every six weeks, so one that we do not know is looked for.
     async fn key(&self, id: &str) -> Result<DecodingKey, String> {
+        // Whoever comes meanwhile waits here for the same answer.
         let mut keys = self.keys.lock().await;
-        let of = |keys: &Option<(JwkSet, Instant)>| {
-            let found = keys.as_ref()?.0.find(id)?;
-            Some(DecodingKey::from_jwk(found).map_err(|error| error.to_string()))
-        };
-        if let Some(key) = of(&keys) {
-            return key;
+        let is_old = keys.fetched.is_none_or(|at| at.elapsed() > OLD);
+        let again = if keys.all.is_some() { AGAIN } else { SOON };
+        let may_ask = keys.asked.is_none_or(|at| at.elapsed() > again);
+        if (is_old || keys.find(id).is_none()) && may_ask {
+            keys.asked = Some(Instant::now());
+            match self.fetch().await {
+                Ok(all) => (keys.all, keys.fetched) = (Some(all), keys.asked),
+                // The old ones are better than nobody at the page.
+                Err(error) => tracing::error!(%error, "the keys of Cloudflare cannot be had"),
+            }
         }
-        if keys.as_ref().is_none_or(|(_, at)| at.elapsed() > AGAIN) {
-            let new = self.fetch().await.map_err(|e| format!("the keys of Cloudflare: {e}"))?;
-            *keys = Some((new, Instant::now()));
-        }
-        of(&keys).unwrap_or_else(|| Err("signed with a key that Cloudflare does not have".into()))
+        keys.find(id).unwrap_or_else(|| Err("signed with a key that we do not have".into()))
     }
 
     async fn check(&self, token: &str) -> Result<String, String> {

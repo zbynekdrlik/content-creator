@@ -151,3 +151,24 @@ async fn a_token_that_is_not_quite_right_is_refused() {
     assert_eq!(team.asked.load(Ordering::Relaxed), 1);
     assert_eq!(ask(&rig, "/api/clips", Some(&good)).await.0, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn cloudflare_that_does_not_answer_is_not_asked_without_end() {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    let broken = move || async move {
+        count.fetch_add(1, Ordering::Relaxed);
+        StatusCode::BAD_GATEWAY
+    };
+    let router = Router::new().route("/cdn-cgi/access/certs", get(broken));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let team = Team { base, asked };
+    let rig = rig(&team).await;
+    let token = sign(&claims(&team), &CLOUDFLARE, "one");
+    for _ in 0..5 {
+        assert_eq!(ask(&rig, "/api/clips", Some(&token)).await.0, StatusCode::FORBIDDEN);
+    }
+    assert_eq!(team.asked.load(Ordering::Relaxed), 1);
+}

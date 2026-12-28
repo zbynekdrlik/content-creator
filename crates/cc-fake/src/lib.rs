@@ -9,12 +9,16 @@ use std::path::Path as FilePath;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use aws_lc_rs::digest::{SHA256, digest};
 use axum::body::{Body, Bytes};
-use axum::extract::{DefaultBodyLimit, Form, FromRequest as _, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Form, FromRequest as _, MatchedPath, Path, Query, State};
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
+use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
+use base64::Engine as _;
+use base64::prelude::BASE64_URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
 
 /// How a service behaves.
@@ -32,13 +36,42 @@ pub enum Mode {
     Lost,
     /// The connection breaks before the answer, but the service tells when it is asked again.
     LostButTold,
+    /// The login may do more than publish.
+    TooMuch,
+    /// Instagram stumbles once at each step and goes on.
+    Stutter,
     /// The connection breaks when half of the video is there.
     Half,
     /// The service takes the video and does not do quite what was asked.
     Partly,
+    /// Instagram and Facebook put the video out and answer with an error; the status tells the truth.
+    ErrorButOut,
+    /// The same, and the status does not tell either.
+    ErrorAndLost,
+    /// YouTube has every byte and the video is out, but it says 308 until it is asked again.
+    Whole,
+    /// YouTube has every byte and says only 308, for ever.
+    WholeAndLost,
 }
 
 impl Mode {
+    pub const ALL: [Self; 14] = [
+        Self::Good,
+        Self::Slow,
+        Self::Refuse,
+        Self::LoggedOut,
+        Self::Lost,
+        Self::LostButTold,
+        Self::TooMuch,
+        Self::Stutter,
+        Self::Half,
+        Self::Partly,
+        Self::ErrorButOut,
+        Self::ErrorAndLost,
+        Self::Whole,
+        Self::WholeAndLost,
+    ];
+
     fn from_key(key: &str) -> Option<Self> {
         Some(match key {
             "good" => Self::Good,
@@ -48,7 +81,13 @@ impl Mode {
             "lost" => Self::Lost,
             "lost-but-told" => Self::LostButTold,
             "half" => Self::Half,
+            "too-much" => Self::TooMuch,
+            "stutter" => Self::Stutter,
             "partly" => Self::Partly,
+            "error-but-out" => Self::ErrorButOut,
+            "error-and-lost" => Self::ErrorAndLost,
+            "whole" => Self::Whole,
+            "whole-and-lost" => Self::WholeAndLost,
             _ => return None,
         })
     }
@@ -71,6 +110,8 @@ struct Upload {
     chunk: usize,
     bytes: Vec<u8>,
     is_out: bool,
+    looks: usize,
+    presses: usize,
 }
 
 #[derive(Default)]
@@ -80,6 +121,10 @@ struct Inner {
     published: Vec<Published>,
     /// How often TikTok has given a new login.
     logins: usize,
+    /// Every call, as "GET /graph/{node}".
+    calls: Vec<String>,
+    /// What Google was asked at the consent: the challenge.
+    challenge: String,
 }
 
 #[derive(Clone, Default)]
@@ -104,9 +149,40 @@ pub fn connect(folder: &FilePath) -> std::io::Result<()> {
     std::fs::create_dir_all(folder)?;
     std::fs::write(folder.join("youtube.json"), app("client_id").to_string())?;
     std::fs::write(folder.join("tiktok.json"), app("client_key").to_string())?;
-    let meta = json!({ "account_id": ACCOUNT, "access_token": TOKEN });
+    let meta = json!({ "account_id": ACCOUNT, "access_token": TOKEN,
+        "app_id": APP, "app_secret": APP_WORD });
     std::fs::write(folder.join("instagram.json"), meta.to_string())?;
+    let meta = json!({ "account_id": ACCOUNT, "access_token": format!("{TOKEN}-facebook"),
+        "app_id": APP, "app_secret": APP_WORD });
     std::fs::write(folder.join("facebook.json"), meta.to_string())
+}
+
+/// A file that begins like an MP4 of so many seconds and goes on with bytes that show when a part
+/// is missing, comes twice, or is in another place.
+#[must_use]
+pub fn video(seconds: u32, size: usize) -> Vec<u8> {
+    let mut head = [0; 100];
+    head[12..16].copy_from_slice(&1000_u32.to_be_bytes());
+    head[16..20].copy_from_slice(&(seconds * 1000).to_be_bytes());
+    let boxed = |name: &[u8; 4], content: &[u8]| {
+        let size = u32::try_from(content.len() + 8).unwrap_or_default();
+        [&size.to_be_bytes(), name, content].concat()
+    };
+    let mut file = boxed(b"ftyp", b"isom\0\0\0\0");
+    file.extend(boxed(b"moov", &boxed(b"mvhd", &head)));
+    let rest = size.saturating_sub(file.len() + 8);
+    let bytes: Vec<u8> = (0_u8..251).cycle().take(rest).collect();
+    file.extend(boxed(b"mdat", &bytes));
+    file
+}
+
+/// Writes the application that this fake's Google knows, as Google gives it for download.
+///
+/// # Errors
+/// When the folder cannot be written.
+pub fn give_client(folder: &FilePath) -> std::io::Result<()> {
+    let app = json!({ "web": { "client_id": APP, "client_secret": APP_WORD } });
+    std::fs::write(folder.join("youtube-client.json"), app.to_string())
 }
 
 /// Ends the connection with no answer, without the words of a real panic.
@@ -115,7 +191,9 @@ fn hang_up() -> Response {
 }
 
 fn is_in(headers: &HeaderMap, kind: &str) -> bool {
-    headers.get(header::AUTHORIZATION).is_some_and(|given| *given == *format!("{kind} {TOKEN}"))
+    let given = headers.get(header::AUTHORIZATION).and_then(|given| given.to_str().ok());
+    let token = given.and_then(|given| given.strip_prefix(kind)?.strip_prefix(' '));
+    token.is_some_and(|token| token == TOKEN || token == format!("{TOKEN}-facebook"))
 }
 
 fn text_of<'a>(headers: &'a HeaderMap, name: &str) -> &'a str {
@@ -136,6 +214,12 @@ fn refusal(status: StatusCode, body: Value) -> Response {
 impl Fake {
     fn inner(&self) -> MutexGuard<'_, Inner> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Every call that came, whether we know it or not.
+    #[must_use]
+    pub fn calls(&self) -> Vec<String> {
+        self.inner().calls.clone()
     }
 
     pub fn behave(&self, service: &str, mode: Mode) {
@@ -175,6 +259,14 @@ impl Fake {
         self.inner().uploads.get(id).map(|u| (u.bytes.len(), u.size, u.is_out))
     }
 
+    fn count(&self, id: usize, what: fn(&mut Upload) -> &mut usize) -> usize {
+        self.inner().uploads.get_mut(id).map_or(0, |upload| {
+            let count = what(upload);
+            *count += 1;
+            *count
+        })
+    }
+
     fn take(&self, id: usize, bytes: &[u8]) {
         if let Some(upload) = self.inner().uploads.get_mut(id) {
             upload.bytes.extend_from_slice(bytes);
@@ -183,7 +275,10 @@ impl Fake {
 
     pub fn router(self) -> Router {
         Router::new()
+            .route("/google/consent", get(google_consent))
             .route("/google/token", post(google_login))
+            .route("/google/tokeninfo", post(google_told))
+            .route("/graph/debug_token", get(meta_told))
             .route("/youtube/upload/youtube/v3/videos", post(youtube_begin))
             .route("/youtube/session/{id}", put(youtube_bytes))
             .route("/graph/{node}/media", post(instagram_begin))
@@ -196,11 +291,27 @@ impl Fake {
             .route("/tiktok/v2/post/publish/inbox/video/init/", post(tiktok_begin))
             .route("/tiktok/v2/post/publish/status/fetch/", post(tiktok_look))
             .route("/tiktok/upload/{id}", put(tiktok_bytes))
+            .fallback(unknown)
+            .route_layer(from_fn_with_state(self.clone(), record))
             .route("/fake/published", get(told))
             .route("/fake/{service}/{mode}", post(told_to))
             .layer(DefaultBodyLimit::disable())
             .with_state(self)
     }
+}
+
+async fn record(State(fake): State<Fake>, request: Request<Body>, next: Next) -> Response {
+    let path = request.extensions().get::<MatchedPath>().map_or("?", MatchedPath::as_str);
+    let call = format!("{} {path}", request.method());
+    fake.inner().calls.push(call);
+    next.run(request).await
+}
+
+/// A call that no client of ours should make.
+async fn unknown(State(fake): State<Fake>, request: Request<Body>) -> StatusCode {
+    let call = format!("unknown: {} {}", request.method(), request.uri().path());
+    fake.inner().calls.push(call);
+    StatusCode::NOT_FOUND
 }
 
 async fn told_to(
@@ -229,11 +340,88 @@ fn is_refresh(form: &BTreeMap<String, String>, key: &str) -> bool {
         && form.get("grant_type").is_some_and(|grant| grant == "refresh_token")
 }
 
+/// The page where a person says yes, which this one does at once.
+async fn google_consent(
+    State(fake): State<Fake>,
+    Query(query): Query<BTreeMap<String, String>>,
+) -> Response {
+    let get = |name: &str| query.get(name).map(String::as_str).unwrap_or_default();
+    let is_right = get("client_id") == APP
+        && get("response_type") == "code"
+        && get("code_challenge_method") == "S256"
+        && get("access_type") == "offline"
+        && get("scope") == YOUTUBE_UPLOAD;
+    if !is_right {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    fake.inner().challenge = get("code_challenge").into();
+    let to = format!("{}?state={}&code=fake-code", get("redirect_uri"), get("state"));
+    (StatusCode::FOUND, [(header::LOCATION, to)]).into_response()
+}
+
+fn google_code(fake: &Fake, form: &BTreeMap<String, String>) -> Response {
+    let get = |name: &str| form.get(name).map(String::as_str).unwrap_or_default();
+    let hash = digest(&SHA256, get("code_verifier").as_bytes());
+    let is_right = get("code") == "fake-code"
+        && get("client_secret") == APP_WORD
+        && get("redirect_uri").starts_with("http")
+        && BASE64_URL_SAFE_NO_PAD.encode(hash) == fake.inner().challenge;
+    if !is_right {
+        return refusal(StatusCode::BAD_REQUEST, json!({ "error": "invalid_grant" }));
+    }
+    Json(json!({ "access_token": TOKEN, "refresh_token": login(0), "expires_in": 3599 }))
+        .into_response()
+}
+
+const YOUTUBE_UPLOAD: &str = "https://www.googleapis.com/auth/youtube.upload";
+
+async fn google_told(State(fake): State<Fake>, Form(form): Fields) -> Response {
+    if form.get("access_token").is_none_or(|token| token != TOKEN) {
+        return refusal(StatusCode::BAD_REQUEST, json!({ "error": "invalid_token" }));
+    }
+    let more = " https://www.googleapis.com/auth/youtube.force-ssl";
+    let more = if fake.mode("youtube").await == Mode::TooMuch { more } else { "" };
+    Json(json!({ "scope": format!("{YOUTUBE_UPLOAD}{more}"), "expires_in": "3568" }))
+        .into_response()
+}
+
+/// Instagram and Facebook have the same token here, so it may what both need, by their modes.
+async fn meta_told(
+    State(fake): State<Fake>,
+    Query(query): Query<BTreeMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    let of_app = format!("Bearer {APP}|{APP_WORD}");
+    if headers.get(header::AUTHORIZATION).is_none_or(|given| *given != *of_app) {
+        return graph_error(190, "no token of the application");
+    }
+    let Some(service) = query.get("input_token").and_then(|token| token.strip_prefix(TOKEN)) else {
+        return graph_error(100, "no such token");
+    };
+    let (service, mut scopes) = if service == "-facebook" {
+        ("facebook", vec!["pages_show_list", "pages_read_engagement", "pages_manage_posts"])
+    } else {
+        ("instagram", vec!["instagram_basic", "instagram_content_publish", "public_profile"])
+    };
+    let mode = fake.mode(service).await;
+    if mode == Mode::TooMuch {
+        scopes.push("instagram_manage_contents");
+    }
+    let is_valid = mode != Mode::LoggedOut;
+    Json(json!({ "data": { "is_valid": is_valid, "scopes": scopes } })).into_response()
+}
+
 async fn google_login(State(fake): State<Fake>, Form(form): Fields) -> Response {
+    if form.get("grant_type").is_some_and(|grant| grant == "authorization_code") {
+        return google_code(&fake, &form);
+    }
     let is_known = form.get("refresh_token").is_some_and(|token| *token == login(0));
     if fake.mode("youtube").await == Mode::LoggedOut || !is_known || !is_refresh(&form, "client_id")
     {
-        return refusal(StatusCode::BAD_REQUEST, json!({ "error": "invalid_grant" }));
+        return refusal(
+            StatusCode::BAD_REQUEST,
+            json!({ "error": "invalid_grant", "about": form }),
+        );
     }
     Json(json!({ "access_token": TOKEN, "expires_in": 3599, "token_type": "Bearer" }))
         .into_response()
@@ -257,7 +445,7 @@ async fn youtube_begin(
     if !is_right || fake.mode("youtube").await == Mode::Refuse {
         return refusal(
             StatusCode::BAD_REQUEST,
-            json!({ "error": { "code": 400, "message": "invalid" } }),
+            json!({ "error": { "code": 400, "message": format!("invalid, {}", text_of(&headers, "authorization")) } }),
         );
     }
     let title = about["snippet"]["title"].as_str().unwrap_or_default().into();
@@ -298,6 +486,7 @@ async fn youtube_bytes(
     if text_of(&headers, "content-range") == format!("bytes */{size}") {
         return match mode {
             Mode::Lost => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            Mode::WholeAndLost => resume(there),
             _ if is_out => youtube_video(id, "public"),
             _ => resume(there),
         };
@@ -313,6 +502,7 @@ async fn youtube_bytes(
     fake.put_out("youtube", id);
     match mode {
         Mode::Lost | Mode::LostButTold => hang_up(),
+        Mode::Whole | Mode::WholeAndLost => resume(size),
         Mode::Partly => youtube_video(id, "private"),
         _ => youtube_video(id, "public"),
     }
@@ -356,7 +546,8 @@ async fn instagram_bytes(
         return hang_up();
     }
     if !is_right || mode == Mode::Refuse {
-        let why = json!({ "retriable": false, "type": "ProcessingFailedError" });
+        let why = json!({ "retriable": false, "type": "ProcessingFailedError",
+            "message": text_of(&headers, "authorization") });
         return refusal(StatusCode::BAD_REQUEST, json!({ "debug_info": why }));
     }
     fake.take(id, &body);
@@ -378,9 +569,15 @@ async fn instagram_publish(
     }
     let id = id.unwrap_or_default();
     let mode = fake.mode("instagram").await;
+    let presses = fake.count(id, |upload| &mut upload.presses);
+    if mode == Mode::Stutter && presses == 1 {
+        let error = json!({ "code": 9007, "error_subcode": 2_207_027, "message": "not ready" });
+        return refusal(StatusCode::BAD_REQUEST, json!({ "error": error }));
+    }
     fake.put_out("instagram", id);
     match mode {
         Mode::Lost | Mode::LostButTold => hang_up(),
+        Mode::ErrorButOut | Mode::ErrorAndLost => graph_error(2, "try again later"),
         Mode::Partly => {
             Json(json!({ "id": format!("m{id}"), "config_issue": "CAPTION_NOT_ATTACHED" }))
                 .into_response()
@@ -409,8 +606,13 @@ async fn instagram_look(
         return graph_error(24, "no such container");
     };
     let mode = fake.mode("instagram").await;
+    let looks = fake.count(node.parse().unwrap_or_default(), |upload| &mut upload.looks);
+    if mode == Mode::Stutter && looks == 1 {
+        return StatusCode::BAD_GATEWAY.into_response();
+    }
     let code = match (is_out, there) {
         (true, _) if mode == Mode::Lost => "IN_PROGRESS",
+        (true, _) if mode == Mode::ErrorAndLost => "FINISHED",
         (true, _) => "PUBLISHED",
         (false, 0) => "IN_PROGRESS",
         (false, _) => "FINISHED",
@@ -460,6 +662,9 @@ async fn facebook_begin_or_end(
     if matches!(mode, Mode::Lost | Mode::LostButTold) {
         return hang_up();
     }
+    if matches!(mode, Mode::ErrorButOut | Mode::ErrorAndLost) {
+        return graph_error(1, "an unknown error");
+    }
     Json(json!({ "success": true })).into_response()
 }
 
@@ -479,7 +684,8 @@ async fn facebook_bytes(
     }
     let id = id.strip_prefix('v').and_then(|id| id.parse().ok());
     let Some(id) = id.filter(|_| is_right && mode != Mode::Refuse) else {
-        let why = json!({ "retriable": false, "type": "ProcessingFailedError" });
+        let why = json!({ "retriable": false, "type": "ProcessingFailedError",
+            "message": text_of(&headers, "authorization") });
         return refusal(StatusCode::BAD_REQUEST, json!({ "debug_info": why }));
     };
     fake.take(id, &body);
@@ -493,7 +699,7 @@ async fn facebook_look(fake: &Fake, id: &str) -> Response {
     let status = match fake.mode("facebook").await {
         Mode::Partly => json!({ "video_status": "error", "processing_phase":
             { "status": "error", "error": { "message": "Resolution too low." } } }),
-        mode if is_out && mode != Mode::Lost => {
+        mode if is_out && !matches!(mode, Mode::Lost | Mode::ErrorAndLost) => {
             json!({ "video_status": "ready", "publishing_phase":
             { "status": "completed", "publish_status": "published" } })
         }
@@ -505,16 +711,22 @@ async fn facebook_look(fake: &Fake, id: &str) -> Response {
 }
 
 async fn tiktok_login(State(fake): State<Fake>, Form(form): Fields) -> Response {
-    let is_out = fake.mode("tiktok").await == Mode::LoggedOut;
+    let mode = fake.mode("tiktok").await;
+    let is_out = mode == Mode::LoggedOut;
     let mut inner = fake.inner();
     // The last one that was given, and no other.
     let is_newest = form.get("refresh_token") == Some(&login(inner.logins));
     if is_out || !is_newest || !is_refresh(&form, "client_key") {
-        return refusal(StatusCode::BAD_REQUEST, json!({ "error": "invalid_grant" }));
+        return refusal(
+            StatusCode::BAD_REQUEST,
+            json!({ "error": "invalid_grant", "about": form }),
+        );
     }
     inner.logins += 1;
     let refresh = login(inner.logins);
-    Json(json!({ "access_token": TOKEN, "refresh_token": refresh, "expires_in": 7200 }))
+    let more = if mode == Mode::TooMuch { ",video.publish" } else { "" };
+    let scope = format!("user.info.basic,video.upload{more}");
+    Json(json!({ "access_token": TOKEN, "refresh_token": refresh, "expires_in": 7200, "scope": scope }))
         .into_response()
 }
 
@@ -536,7 +748,9 @@ async fn tiktok_begin(
         return tiktok_error(StatusCode::UNAUTHORIZED, "access_token_invalid");
     }
     if fake.mode("tiktok").await == Mode::Refuse {
-        return tiktok_error(StatusCode::FORBIDDEN, "spam_risk_too_many_pending_share");
+        let given = text_of(&headers, "authorization");
+        let error = json!({ "code": "spam_risk_too_many_pending_share", "message": given });
+        return refusal(StatusCode::FORBIDDEN, json!({ "error": error }));
     }
     let source = &body["source_info"];
     let number =

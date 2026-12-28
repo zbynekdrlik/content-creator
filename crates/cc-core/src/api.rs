@@ -23,21 +23,39 @@ pub struct Clips {
 pub struct Clip {
     pub slug: String,
     pub title: String,
+    /// Of the video as it is now. Nothing when it cannot be read.
+    pub fingerprint: Option<String>,
     /// `clip.json` is not there or cannot be read. Such a clip has no posts.
     pub is_broken: bool,
     pub posts: Vec<Post>,
+}
+
+/// How it stands with the account of a service.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "is", content = "why", rename_all = "lowercase")]
+pub enum Connection {
+    None,
+    Ready,
+    /// The login is there and is not used, with the reason for the person.
+    Refused(String),
+    /// We do not publish there; the person does.
+    ByHand,
 }
 
 /// A clip on one service.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Post {
     pub service: Service,
-    pub is_connected: bool,
+    pub connection: Connection,
     /// The address of the account where the clip goes.
     pub account: Option<String>,
     pub state: State,
     pub text: Text,
     pub link: Option<String>,
+    /// A person said that it is published, and may take it back.
+    pub by_hand: bool,
+    /// For so many seconds nobody can say yet that it is not there.
+    pub wait: u32,
     /// What there is to say about the last try, for the person.
     pub note: Option<String>,
     /// What the service itself answered, for whoever mends it.
@@ -57,6 +75,8 @@ pub struct Save {
 pub struct Press {
     /// The text on the page. Only what the person has seen goes out.
     pub seen: Text,
+    /// Of the video that the person has watched.
+    pub fingerprint: String,
 }
 
 /// `POST /api/clips/{slug}/{service}/looked`
@@ -75,6 +95,8 @@ pub enum Error {
     State(Refusal),
     /// Somebody saved another text meanwhile.
     Changed,
+    /// Another video lies in the place of the one that was watched.
+    VideoChanged,
     NotConnected,
     /// The text breaks a rule of the service.
     Text(String),
@@ -93,9 +115,16 @@ impl Error {
             Self::State(Refusal::LookFirst) => {
                 "Najprv sa pozrite na účet, či tam klip už nie je.".into()
             }
+            Self::State(Refusal::TooEarly) => {
+                "Ešte je skoro. Službe môže spracovanie videa trvať až 30 minút, potom sa pozrite znova.".into()
+            }
             Self::State(Refusal::NothingToConfirm) => "Stav klipu sa medzitým zmenil.".into(),
             Self::Changed => {
                 "Text medzitým zmenil niekto iný. Skopírujte si svoje zmeny a načítajte stránku znova."
+                    .into()
+            }
+            Self::VideoChanged => {
+                "Video sa medzitým zmenilo. Nič sa nezverejnilo. Pozrite si nové video a potom ho zverejnite."
                     .into()
             }
             Self::NotConnected => "Účet nie je pripojený.".into(),

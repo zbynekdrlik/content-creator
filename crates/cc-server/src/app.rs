@@ -4,31 +4,37 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, Request, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::extract::{Path, Query, Request, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Extension, Json, Router};
-use cc_core::{Service, Text, api, problems};
-use cc_publish::{Failure, Services, Why};
+use cc_core::api::Connection;
+use cc_core::{Service, State as PostState, Text, api, problems};
+use cc_publish::{Failure, Services, Video, Videos, Why};
+use serde::Deserialize;
 use tokio::sync::broadcast;
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::clips::Found;
-use crate::store::Of;
-use crate::{Clips, Door, Store};
+use crate::store::{Lost, Of};
+use crate::{Audit, Clips, Door, Store};
 
 /// Something is said on a quiet connection, or Cloudflare ends it after 100 seconds.
 const QUIET: Duration = Duration::from_secs(30);
+/// So long a person waits for a service to say whether the video is there.
+const ANSWER: Duration = Duration::from_secs(30);
 
 struct Inner {
     door: Door,
     clips: Clips,
     store: Store,
     services: Services,
+    videos: Videos,
     addresses: BTreeMap<Service, String>,
+    look_after: Duration,
     /// The slug of a clip that has changed.
     changed: broadcast::Sender<String>,
 }
@@ -53,9 +59,10 @@ impl IntoResponse for Refused {
         let status = match self.0 {
             api::Error::Login => StatusCode::FORBIDDEN,
             api::Error::NotFound => StatusCode::NOT_FOUND,
-            api::Error::State(_) | api::Error::Changed | api::Error::NotConnected => {
-                StatusCode::CONFLICT
-            }
+            api::Error::State(_)
+            | api::Error::Changed
+            | api::Error::VideoChanged
+            | api::Error::NotConnected => StatusCode::CONFLICT,
             api::Error::Text(_) => StatusCode::UNPROCESSABLE_ENTITY,
             api::Error::Server => StatusCode::INTERNAL_SERVER_ERROR,
         };
@@ -66,24 +73,72 @@ impl IntoResponse for Refused {
 type Answer<T> = Result<Json<T>, Refused>;
 
 impl App {
-    /// # Errors
-    /// When the database is broken.
+    #[must_use]
     pub fn new(
         door: Door,
         clips: Clips,
         store: Store,
         services: Services,
         addresses: BTreeMap<Service, String>,
-    ) -> Result<Self, String> {
-        store.recover().map_err(|error| format!("{error:?}"))?;
-        let changed = broadcast::Sender::new(64);
-        Ok(Self(Arc::new(Inner { door, clips, store, services, addresses, changed })))
+        look_after: Duration,
+    ) -> Self {
+        let (changed, videos) = (broadcast::Sender::new(64), Videos::default());
+        let inner = Inner { door, clips, store, services, videos, addresses, look_after, changed };
+        Self(Arc::new(inner))
+    }
+
+    /// At the start: looks at what the logins may do, and asks for the videos that were on their
+    /// way when the last server ended.
+    ///
+    /// # Errors
+    /// When the database is broken.
+    pub fn begin(&self) -> Result<(), String> {
+        let lost = self.0.store.recover().map_err(|error| format!("{error:?}"))?;
+        let app = self.clone();
+        tokio::spawn(async move {
+            for service in Service::ALL {
+                if app.0.services.connection(service) == Connection::Ready
+                    && let Err(failure) = app.0.services.check(service).await
+                {
+                    tracing::error!(
+                        service = service.key(),
+                        ?failure,
+                        "the account is not to be used"
+                    );
+                }
+            }
+            for lost in lost {
+                app.clone().ask_for(lost, true).await;
+            }
+        });
+        Ok(())
+    }
+
+    /// Whether the service has said something for sure, which is then kept.
+    async fn ask_for(self, Lost { clip, service, place }: Lost, is_patient: bool) -> bool {
+        let result = self.0.services.look(service, &place, is_patient).await;
+        if matches!(&result, Err(failure) if !failure.is_certain) {
+            return false;
+        }
+        let of = Of { clip: &clip, service, proposal: &Text::default() };
+        let is_settled = self.0.store.settle(of, result).is_ok();
+        self.tell(&clip);
+        is_settled
+    }
+
+    /// The oldest first.
+    ///
+    /// # Errors
+    /// When the database is broken.
+    pub fn audit(&self, clip: &str, service: Service) -> Result<Vec<Audit>, api::Error> {
+        self.0.store.audit(clip, service)
     }
 
     /// `page` is the folder with the page that Trunk has built.
     pub fn router(self, page: &FilePath) -> Router {
-        // The names of the files have a hash, all but `index.html`, so it is asked for each time.
-        let fresh = HeaderValue::from_static("private, no-cache");
+        let always = |name, value| {
+            SetResponseHeaderLayer::if_not_present(name, HeaderValue::from_static(value))
+        };
         Router::new()
             .route("/api/clips", get(clips))
             .route("/api/clips/{slug}", get(clip))
@@ -91,36 +146,68 @@ impl App {
             .route("/api/clips/{slug}/{service}", put(save))
             .route("/api/clips/{slug}/{service}/publish", post(press))
             .route("/api/clips/{slug}/{service}/looked", post(looked))
+            .route("/api/clips/{slug}/{service}/take-back", post(take_back))
             .route("/api/changes", get(changes))
             .fallback_service(ServeDir::new(page))
             .layer(from_fn_with_state(self.clone(), guard))
             // Below the guard's layer: this one is for everybody, and says nothing but the version.
             .route("/api/status", get(status))
-            .layer(SetResponseHeaderLayer::if_not_present(header::CACHE_CONTROL, fresh))
+            // The names of the files have a hash, all but `index.html`, so it is asked for each time.
+            .layer(always(header::CACHE_CONTROL, "private, no-cache"))
+            // Nobody puts the page into another one and leads a finger to its keys.
+            .layer(always(header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'"))
+            .layer(always(header::X_FRAME_OPTIONS, "DENY"))
             .with_state(self)
+    }
+
+    /// For what reads files: a new video is read whole for its fingerprint.
+    async fn reading<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Self) -> Result<T, api::Error> + Send + 'static,
+    ) -> Result<T, api::Error> {
+        let app = self.clone();
+        tokio::task::spawn_blocking(move || work(&app)).await.unwrap_or_else(|error| {
+            tracing::error!(%error, "reading");
+            Err(api::Error::Server)
+        })
+    }
+
+    fn open(&self, found: &Found) -> Result<Video, api::Error> {
+        self.0.videos.open(&found.video).map_err(|error| {
+            tracing::error!(clip = found.slug, %error, "the video cannot be read");
+            api::Error::Server
+        })
     }
 
     fn shown(&self, found: &Found) -> Result<api::Clip, api::Error> {
         let slug = found.slug.clone();
+        let fingerprint = self.open(found).ok().map(|video| video.fingerprint().to_owned());
         let Some(file) = &found.file else {
-            return Ok(api::Clip { title: slug.clone(), slug, is_broken: true, posts: Vec::new() });
+            let title = slug.clone();
+            return Ok(api::Clip { title, slug, fingerprint, is_broken: true, posts: Vec::new() });
         };
         let post = |service: Service| {
             let proposal = file.texts.get(&service).cloned().unwrap_or_default();
             let row = self.0.store.post(Of { clip: &slug, service, proposal: &proposal })?;
             Ok(api::Post {
                 service,
-                is_connected: self.0.services.is_connected(service),
+                connection: self.0.services.connection(service),
                 account: self.0.addresses.get(&service).cloned(),
+                wait: row.wait(self.0.look_after),
                 state: row.state,
                 text: row.text,
                 link: row.link,
+                by_hand: row.by_hand,
                 note: row.note,
                 answer: row.answer,
             })
         };
         let posts = Service::ALL.into_iter().map(post).collect::<Result<_, api::Error>>()?;
-        Ok(api::Clip { title: file.title.clone(), slug, is_broken: false, posts })
+        Ok(api::Clip { title: file.title.clone(), slug, fingerprint, is_broken: false, posts })
+    }
+
+    async fn answer(&self, found: Found) -> Answer<api::Clip> {
+        Ok(Json(self.reading(move |app| app.shown(&found)).await?))
     }
 
     /// The clip and the proposal for one service.
@@ -138,25 +225,41 @@ impl App {
     }
 
     /// Ends with the result in the database, whatever happens on the way.
-    async fn publish(self, found: Found, service: Service, text: Text) {
-        let (app, video) = (self.clone(), found.video);
-        let sent = async move { app.0.services.publish(service, &video, &text).await };
+    async fn publish(self, clip: String, service: Service, video: Video, text: Text) {
+        let (app, slug) = (self.clone(), clip.clone());
+        let sent = async move {
+            let keep = |place: &str| {
+                let of = Of { clip: &slug, service, proposal: &Text::default() };
+                app.0.store.keep(of, place).map_err(|error| format!("{error:?}"))
+            };
+            app.0.services.publish(service, &video, &text, &keep).await
+        };
         // In a task of its own, so that a panic comes back as an error.
         let result = tokio::spawn(sent).await.unwrap_or_else(|error| {
             Err(Failure { is_certain: false, why: Why::Unreachable, answer: error.to_string() })
         });
-        let of = Of { clip: &found.slug, service, proposal: &Text::default() };
-        if self.0.store.finish(of, result).is_err() {
-            tracing::error!(
-                clip = found.slug,
-                "the result is not kept, the next start calls it unknown"
-            );
+        let of = Of { clip: &clip, service, proposal: &Text::default() };
+        if let Err(error) = self.0.store.finish(of, result) {
+            tracing::error!(clip, ?error, "the result is not kept, the next start asks for it");
         }
-        self.tell(&found.slug);
+        self.tell(&clip);
     }
 }
 
+/// A browser says from which page a request comes. A page of somebody else has no business here,
+/// and for a WebSocket nothing but this stops it.
+fn is_from_here(headers: &HeaderMap) -> bool {
+    let Some(origin) = headers.get(header::ORIGIN) else { return true };
+    let origin = origin.to_str().ok().and_then(|origin| origin.split_once("://"));
+    let host = headers.get(header::HOST).and_then(|host| host.to_str().ok());
+    matches!((origin, host), (Some((_, origin)), Some(host)) if origin.eq_ignore_ascii_case(host))
+}
+
 async fn guard(State(app): State<App>, mut request: Request, next: Next) -> Response {
+    if !is_from_here(request.headers()) {
+        tracing::warn!("a request from the page of somebody else");
+        return Refused(api::Error::Login).into_response();
+    }
     let Some(name) = app.0.door.who(request.headers()).await else {
         return Refused(api::Error::Login).into_response();
     };
@@ -169,31 +272,56 @@ async fn status() -> Json<api::Status> {
 }
 
 async fn clips(State(app): State<App>, Extension(Who(who)): Extension<Who>) -> Answer<api::Clips> {
-    let all = app.0.clips.all().map_err(|error| {
-        tracing::error!(%error, "the folder with the clips cannot be read");
-        api::Error::Server
-    })?;
-    let clips = all.iter().map(|found| app.shown(found)).collect::<Result<_, _>>()?;
-    Ok(Json(api::Clips { who, clips }))
+    let clips = app.reading(|app| {
+        let all = app.0.clips.all().map_err(|error| {
+            tracing::error!(%error, "the folder with the clips cannot be read");
+            api::Error::Server
+        })?;
+        all.iter().map(|found| app.shown(found)).collect()
+    });
+    Ok(Json(api::Clips { who, clips: clips.await? }))
 }
 
 async fn clip(State(app): State<App>, Path(slug): Path<String>) -> Answer<api::Clip> {
     let found = app.0.clips.find(&slug).ok_or(api::Error::NotFound)?;
-    Ok(Json(app.shown(&found)?))
+    app.answer(found).await
+}
+
+#[derive(Deserialize)]
+struct Which {
+    /// The fingerprint of the video that the page knows.
+    v: Option<String>,
+    /// To be kept, not to be played.
+    download: Option<String>,
 }
 
 /// `ServeFile` answers a request for a range, without which no iPhone plays a video.
-async fn video(State(app): State<App>, Path(slug): Path<String>, request: Request) -> Response {
-    let Some(found) = app.0.clips.find(&slug) else {
-        return Refused(api::Error::NotFound).into_response();
-    };
-    match ServeFile::new(found.video).try_call(request).await {
-        Ok(answer) => answer.into_response(),
-        Err(error) => {
-            tracing::error!(slug, %error, "the video cannot be read");
-            Refused(api::Error::Server).into_response()
+async fn video(
+    State(app): State<App>,
+    Path(slug): Path<String>,
+    Query(which): Query<Which>,
+    request: Request,
+) -> Result<Response, Refused> {
+    let found = app.0.clips.find(&slug).ok_or(api::Error::NotFound)?;
+    let path = found.video.clone();
+    if let Some(known) = which.v {
+        let video = app.reading(move |app| app.open(&found)).await?;
+        if video.fingerprint() != known {
+            return Err(api::Error::VideoChanged.into());
         }
     }
+    let answer = ServeFile::new(path).try_call(request).await.map_err(|error| {
+        tracing::error!(slug, %error, "the video cannot be read");
+        api::Error::Server
+    })?;
+    let mut answer = answer.into_response();
+    // A slug has only letters, digits and hyphens.
+    if which.download.is_some()
+        && let Ok(name) = HeaderValue::from_str(&format!("attachment; filename=\"{slug}.mp4\""))
+    {
+        answer.headers_mut().insert(header::CONTENT_DISPOSITION, name);
+    }
+    Ok(answer)
 }
 
 async fn save(
@@ -208,28 +336,34 @@ async fn save(
     }
     app.0.store.save(Of { clip: &slug, service, proposal: &proposal }, &who, &seen, text)?;
     app.tell(&slug);
-    Ok(Json(app.shown(&found)?))
+    app.answer(found).await
 }
 
 async fn press(
     State(app): State<App>,
     Extension(Who(who)): Extension<Who>,
     Path((slug, service)): Path<(String, String)>,
-    Json(api::Press { seen }): Json<api::Press>,
+    Json(api::Press { seen, fingerprint }): Json<api::Press>,
 ) -> Answer<api::Clip> {
     let (found, service, proposal) = app.find(&slug, &service)?;
-    if !app.0.services.is_connected(service) {
-        return Err(api::Error::NotConnected.into());
+    match app.0.services.connection(service) {
+        Connection::Ready => {}
+        Connection::Refused(words) => return Err(api::Error::Text(words).into()),
+        Connection::None | Connection::ByHand => return Err(api::Error::NotConnected.into()),
     }
     if let Some(problem) = problems(service, &seen).first() {
         return Err(api::Error::Text(problem.words()).into());
     }
+    // From here to the end of the upload it is this open file, whatever lies in its place later.
+    let (video, found) = app.reading(move |app| Ok((app.open(&found)?, found))).await?;
+    if video.fingerprint() != fingerprint {
+        return Err(api::Error::VideoChanged.into());
+    }
     let row = app.0.store.press(Of { clip: &slug, service, proposal: &proposal }, &who, &seen)?;
-    let shown = app.shown(&found);
-    // From here on it goes out, also when the person closes the page.
-    tokio::spawn(app.clone().publish(found, service, row.text));
     app.tell(&slug);
-    Ok(Json(shown?))
+    // From here on it goes out, also when the person closes the page.
+    tokio::spawn(app.clone().publish(slug, service, video, row.text));
+    app.answer(found).await
 }
 
 async fn looked(
@@ -239,9 +373,36 @@ async fn looked(
     Json(api::Looked { is_there }): Json<api::Looked>,
 ) -> Answer<api::Clip> {
     let (found, service, proposal) = app.find(&slug, &service)?;
-    app.0.store.looked(Of { clip: &slug, service, proposal: &proposal }, &who, is_there)?;
+    let of = Of { clip: &slug, service, proposal: &proposal };
+    let after = app.0.look_after;
+    let row = app.0.store.post(of)?;
+    // The service is asked once more before another press is allowed: it may know better by now.
+    if !is_there
+        && row.state == PostState::Unknown
+        && row.wait(after) == 0
+        && let Some(place) = row.place
+    {
+        let lost = Lost { clip: slug.clone(), service, place };
+        // In a task of its own: broken off in the middle it could lose the new login of TikTok.
+        let look = tokio::spawn(app.clone().ask_for(lost, false));
+        if matches!(tokio::time::timeout(ANSWER, look).await, Ok(Ok(true))) {
+            return app.answer(found).await;
+        }
+    }
+    app.0.store.looked(of, &who, is_there, after)?;
     app.tell(&slug);
-    Ok(Json(app.shown(&found)?))
+    app.answer(found).await
+}
+
+async fn take_back(
+    State(app): State<App>,
+    Extension(Who(who)): Extension<Who>,
+    Path((slug, service)): Path<(String, String)>,
+) -> Answer<api::Clip> {
+    let (found, service, proposal) = app.find(&slug, &service)?;
+    app.0.store.take_back(Of { clip: &slug, service, proposal: &proposal }, &who)?;
+    app.tell(&slug);
+    app.answer(found).await
 }
 
 /// A WebSocket that says which clip has changed. The page then asks for it.

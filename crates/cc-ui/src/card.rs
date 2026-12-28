@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
-use cc_core::{Service, State, Text, account_name, api, counts, problems};
+use cc_core::api::{self, Connection};
+use cc_core::{Service, State, Text, account_name, counts, problems};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use wasm_bindgen_futures::JsFuture;
@@ -29,7 +31,15 @@ impl Unsaved {
 
 /// One service: its text, how far it is, and the press.
 #[component]
-pub fn Card(slug: String, service: Service, post: Memo<Option<api::Post>>) -> impl IntoView {
+pub fn Card(
+    slug: String,
+    service: Service,
+    post: Memo<Option<api::Post>>,
+    /// The fingerprint of the video that the person watches.
+    watched: RwSignal<Option<String>>,
+    /// Another one lies on the server.
+    is_new: Memo<bool>,
+) -> impl IntoView {
     let told = expect_context::<Told>();
     let unsaved = expect_context::<Unsaved>();
     let key = (slug.clone(), service);
@@ -53,8 +63,12 @@ pub fn Card(slug: String, service: Service, post: Memo<Option<api::Post>>) -> im
     });
 
     let state = Memo::new(move |_| post.with(|p| p.as_ref().map(|p| p.state).unwrap_or_default()));
-    let is_connected =
-        Memo::new(move |_| post.with(|p| p.as_ref().is_some_and(|p| p.is_connected)));
+    let connection = Memo::new(move |_| {
+        post.with(|p| p.as_ref().map_or(Connection::None, |p| p.connection.clone()))
+    });
+    let is_ready = Memo::new(move |_| connection.get() == Connection::Ready);
+    let by_hand = Memo::new(move |_| connection.get() == Connection::ByHand);
+    let is_said = Memo::new(move |_| post.with(|p| p.as_ref().is_some_and(|p| p.by_hand)));
     let is_open = Memo::new(move |_| state.get().edit().is_ok());
     let is_right = Memo::new(move |_| draft.with(|draft| problems(service, &draft.now).is_empty()));
 
@@ -93,7 +107,8 @@ pub fn Card(slug: String, service: Service, post: Memo<Option<api::Post>>) -> im
         }
         spawn_local(async move {
             let seen = draft.with_untracked(|draft| draft.now.clone());
-            answered(server::press(&slug.get_value(), service, seen).await);
+            let watched = watched.get_untracked().unwrap_or_default();
+            answered(server::press(&slug.get_value(), service, seen, watched).await);
         });
     };
     let looked = move |is_there: bool| {
@@ -104,6 +119,40 @@ pub fn Card(slug: String, service: Service, post: Memo<Option<api::Post>>) -> im
             answered(server::looked(&slug.get_value(), service, is_there).await);
         });
     };
+
+    let take_back = move |_| {
+        if !begin() {
+            return;
+        }
+        spawn_local(async move {
+            answered(server::take_back(&slug.get_value(), service).await);
+        });
+    };
+
+    // The time of the day from which somebody can say that the video is not there.
+    let early = RwSignal::new(None::<String>);
+    let wait = Memo::new(move |_| post.with(|p| p.as_ref().map_or(0, |p| p.wait)));
+    let timer = StoredValue::new(None::<TimeoutHandle>);
+    let stop = move || {
+        if let Some(timer) = timer.try_update_value(Option::take).flatten() {
+            timer.clear();
+        }
+    };
+    on_cleanup(stop);
+    Effect::new(move |_| {
+        stop();
+        let wait = wait.get();
+        early.set((wait > 0).then(|| {
+            let when = js_sys::Date::new(&(js_sys::Date::now() + f64::from(wait) * 1000.0).into());
+            // The minute that is not over yet does not count.
+            let minutes = when.get_hours() * 60 + when.get_minutes() + 1;
+            format!("{}:{:02}", minutes / 60 % 24, minutes % 60)
+        }));
+        if wait > 0 {
+            let over = move || early.set(None);
+            timer.set_value(set_timeout_with_handle(over, Duration::from_secs(wait.into())).ok());
+        }
+    });
 
     let account = move || {
         let address = post.with(|post| post.as_ref()?.account.clone())?;
@@ -156,20 +205,32 @@ pub fn Card(slug: String, service: Service, post: Memo<Option<api::Post>>) -> im
             <header>
                 <h2>{service.name()}</h2>
                 <span class=move || format!("label {}", state.get().key())>
-                    {move || words::label(service, state.get())}
+                    {move || words::label(service, state.get(), by_hand.get())}
                 </span>
             </header>
             {account}
             <Outcome service post state />
             <Show when=move || state.get() == State::Unknown>
+                {move || early.get().map(|when| view! { <p>{words::too_early(&when)}</p> })}
                 <div class="keys">
                     <button type="button" class="ws-key" disabled=is_busy on:click=move |_| looked(true)>
                         "Video tam je"
                     </button>
-                    <button type="button" class="ws-key" disabled=is_busy on:click=move |_| looked(false)>
+                    <button
+                        type="button"
+                        class="ws-key"
+                        disabled=move || is_busy.get() || early.with(Option::is_some)
+                        on:click=move |_| looked(false)
+                    >
                         "Video tam nie je"
                     </button>
                 </div>
+            </Show>
+            <Show when=move || is_said.get()>
+                <p class="quiet">"Že je video zverejnené, potvrdil človek, nie služba."</p>
+                <button type="button" class="ws-key" disabled=is_busy on:click=take_back>
+                    "To bol omyl"
+                </button>
             </Show>
             {title}
             <label for=id.clone()>"Popis"</label>
@@ -182,13 +243,14 @@ pub fn Card(slug: String, service: Service, post: Memo<Option<api::Post>>) -> im
             ></textarea>
             <p class="limits">{limits}</p>
             {faults}
-            {(service == Service::Tiktok).then(|| view! { <Tiktok draft trouble /> })}
+            <ByHand slug=slug.get_value() service draft watched trouble />
             <Show when=move || is_open.get()>
-                <Show when=move || !is_connected.get()>
-                    <p class="quiet">"Účet nie je pripojený."</p>
-                </Show>
+                <How service connection />
                 <Show when=move || is_changed.get()>
-                    <p class="quiet">"Zmeny nie sú uložené. Zverejniť sa dá až po uložení."</p>
+                    <p class="quiet">
+                        "Zmeny nie sú uložené."
+                        {move || (!by_hand.get()).then_some(" Zverejniť sa dá až po uložení.")}
+                    </p>
                 </Show>
                 <div class="keys">
                     <button
@@ -199,16 +261,20 @@ pub fn Card(slug: String, service: Service, post: Memo<Option<api::Post>>) -> im
                     >
                         "Uložiť"
                     </button>
-                    <button
-                        type="button"
-                        class="ws-key main"
-                        disabled=move || {
-                            is_busy.get() || is_changed.get() || !is_connected.get() || !is_right.get()
-                        }
-                        on:click=press
-                    >
-                        "Zverejniť"
-                    </button>
+                    <Show when=move || !by_hand.get()>
+                        <button
+                            type="button"
+                            class="ws-key main"
+                            disabled=move || {
+                                is_busy.get() || is_changed.get() || !is_ready.get()
+                                    || !is_right.get() || is_new.get()
+                                    || watched.with(Option::is_none)
+                            }
+                            on:click=press
+                        >
+                            "Zverejniť"
+                        </button>
+                    </Show>
                 </div>
             </Show>
             {move || trouble.get().map(|words| view! { <p class="problem" role="alert">{words}</p> })}
@@ -236,18 +302,70 @@ fn Outcome(service: Service, post: Memo<Option<api::Post>>, state: Memo<State>) 
     view! { <div class="result" role="status">{meaning}{about}</div> }
 }
 
-/// TikTok takes no text from us, so the person carries it over.
+/// How the clip gets to the service, where it is not just the press.
 #[component]
-fn Tiktok(draft: RwSignal<Draft>, trouble: RwSignal<Option<String>>) -> impl IntoView {
+fn How(service: Service, connection: Memo<Connection>) -> impl IntoView {
+    move || {
+        let words = match connection.get() {
+            Connection::Refused(why) => return view! { <p class="problem">{why}</p> }.into_any(),
+            Connection::None => {
+                "Účet nie je pripojený. Zatiaľ sa dá zverejniť ručne: stiahnite video a skopírujte popis.".into()
+            }
+            Connection::ByHand => format!(
+                "Na {} sa video nahráva ručne: stiahnite ho, skopírujte popis a zverejnite ho v aplikácii.",
+                service.name(),
+            ),
+            // TikTok takes no text from us, so the person carries it over.
+            Connection::Ready if service == Service::Tiktok => {
+                "Na TikToku sa video nezverejní hneď: príde ako správa do aplikácie TikTok. Tam ho otvoríte, vložíte skopírovaný popis a zverejníte.".into()
+            }
+            Connection::Ready => return ().into_any(),
+        };
+        view! { <p class="quiet">{words}</p> }.into_any()
+    }
+}
+
+/// For whoever publishes in the app of the service.
+#[component]
+fn ByHand(
+    slug: String,
+    service: Service,
+    draft: RwSignal<Draft>,
+    watched: RwSignal<Option<String>>,
+    trouble: RwSignal<Option<String>>,
+) -> impl IntoView {
+    let address = move || {
+        let version = watched.get().map(|v| format!("&v={v}")).unwrap_or_default();
+        format!("/api/clips/{slug}/video?download=1{version}")
+    };
+    let title = service.has_title().then(|| {
+        view! { <Copy label="Kopírovať názov" draft what=|text| &text.title trouble /> }
+    });
+    view! {
+        <div class="keys">
+            {title}
+            <Copy label="Kopírovať popis" draft what=|text| &text.text trouble />
+            <a class="ws-key" href=address download="">"Stiahnuť video"</a>
+        </div>
+    }
+}
+
+#[component]
+fn Copy(
+    label: &'static str,
+    draft: RwSignal<Draft>,
+    what: fn(&Text) -> &String,
+    trouble: RwSignal<Option<String>>,
+) -> impl IntoView {
     let is_copied = RwSignal::new(false);
     let copy = move |_| {
         spawn_local(async move {
-            let text = draft.with_untracked(|draft| draft.now.text.clone());
+            let text = draft.with_untracked(|draft| what(&draft.now).clone());
             let copied = JsFuture::from(window().navigator().clipboard().write_text(&text)).await;
             is_copied.set(copied.is_ok());
             if copied.is_err() {
                 trouble.set(Some(
-                    "Popis sa nepodarilo skopírovať. Označte ho a skopírujte ručne.".into(),
+                    "Text sa nepodarilo skopírovať. Označte ho a skopírujte ručne.".into(),
                 ));
             }
         });
@@ -258,11 +376,8 @@ fn Tiktok(draft: RwSignal<Draft>, trouble: RwSignal<Option<String>>) -> impl Int
         is_copied.set(false);
     });
     view! {
-        <p class="quiet">
-            "Na TikToku sa video nezverejní hneď: príde ako správa do aplikácie TikTok. Tam ho otvoríte, vložíte skopírovaný popis a zverejníte."
-        </p>
         <button type="button" class="ws-key" on:click=copy>
-            {move || if is_copied.get() { "Skopírované" } else { "Kopírovať popis" }}
+            {move || if is_copied.get() { "Skopírované" } else { label }}
         </button>
     }
 }

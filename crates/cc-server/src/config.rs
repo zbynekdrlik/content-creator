@@ -1,10 +1,14 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use cc_core::Service;
 use cc_publish::Settings;
 
 use crate::{Access, Door};
+
+/// A service may work on a video for a while before it can be seen.
+const LOOK_AFTER: Duration = Duration::from_mins(30);
 
 /// Everything is set by environment variables; they are described in the project's `CLAUDE.md`.
 pub struct Config {
@@ -17,6 +21,8 @@ pub struct Config {
     pub addresses: BTreeMap<Service, String>,
     pub services: Settings,
     pub door: Door,
+    /// How long after an unknown result somebody can say that the video is not there.
+    pub look_after: Duration,
 }
 
 impl Config {
@@ -51,9 +57,25 @@ impl Config {
             _ => return Err("CC_ACCESS_TEAM and CC_ACCESS_AUD are needed to know who comes".into()),
         };
 
-        let mut services = match var("CC_SERVICES_AT") {
-            Some(base) => Settings::all_at(&base),
-            None => Settings::real(),
+        let mut services = Self::services(var)?;
+        let stand_in = var("CC_SERVICES_AT");
+        let accounts = var("CC_ACCOUNTS").map(PathBuf::from);
+        if matches!(door, Door::Open(_)) && accounts.is_some() && stand_in.is_none() {
+            return Err(
+                "CC_LOCAL_DEV lets everybody in, so it cannot be used with CC_ACCOUNTS and \
+                        the real services"
+                    .into(),
+            );
+        }
+        let look_after = match var("CC_LOOK_AFTER_SECONDS") {
+            None => LOOK_AFTER,
+            Some(_) if stand_in.is_none() => {
+                return Err("CC_LOOK_AFTER_SECONDS is only for tests with CC_SERVICES_AT".into());
+            }
+            Some(seconds) => {
+                let seconds = seconds.parse().map_err(|_| "CC_LOOK_AFTER_SECONDS is no number")?;
+                Duration::from_secs(seconds)
+            }
         };
         if let Some(privacy) = var("CC_YOUTUBE_PRIVACY") {
             if !["public", "unlisted", "private"].contains(&&*privacy) {
@@ -78,11 +100,33 @@ impl Config {
             clips: folder("CC_CLIPS", "clips")?,
             data: folder("CC_DATA", ".local/share/content-creator")?,
             page: var("CC_PAGE").map_or_else(|| "crates/cc-ui/dist".into(), PathBuf::from),
-            accounts: var("CC_ACCOUNTS").map(PathBuf::from),
+            accounts,
             addresses,
             services,
             door,
+            look_after,
         })
+    }
+
+    /// Which services, and at what addresses; also for the command that connects an account.
+    ///
+    /// # Errors
+    /// When the stand-in is not on this computer.
+    pub fn services(var: impl Fn(&str) -> Option<String>) -> Result<Settings, String> {
+        let mut settings = match var("CC_SERVICES_AT").filter(|base| !base.is_empty()) {
+            // Logins are sent there.
+            Some(base) if !base.starts_with("http://127.0.0.1:") => {
+                return Err("CC_SERVICES_AT has to begin with http://127.0.0.1:".into());
+            }
+            Some(base) => Settings::all_at(&base),
+            None => Settings::real(),
+        };
+        settings.is_facebook_on = match var("CC_FACEBOOK_ENABLED").as_deref() {
+            Some("1") => true,
+            None | Some("" | "0") => false,
+            Some(other) => return Err(format!("CC_FACEBOOK_ENABLED is 1 or 0, not {other}")),
+        };
+        Ok(settings)
     }
 }
 
@@ -115,6 +159,34 @@ mod tests {
         );
         assert!(read(&[ACCESS[0], ACCESS[1], ("CC_LOCAL_DEV", "Ja")]).is_err());
         assert!(read(&[ACCESS[0], ("CC_LOCAL_DEV", "Ja")]).is_err());
+    }
+
+    #[test]
+    fn the_open_door_and_real_accounts_do_not_go_together() {
+        let dev = ("CC_LOCAL_DEV", "Ja");
+        let accounts = ("CC_ACCOUNTS", "/x");
+        assert!(read(&[dev, accounts]).is_err());
+        assert!(read(&[dev, accounts, ("CC_SERVICES_AT", "http://127.0.0.1:1")]).is_ok());
+        assert!(read(&[dev, accounts, ("CC_SERVICES_AT", "https://example.org")]).is_err());
+        assert!(read(&[ACCESS[0], ACCESS[1], accounts]).is_ok());
+    }
+
+    #[test]
+    fn facebook_is_off_until_it_is_switched_on() {
+        let with = |value| read(&[ACCESS[0], ACCESS[1], ("CC_FACEBOOK_ENABLED", value)]);
+        assert!(!read(&ACCESS).unwrap().services.is_facebook_on);
+        assert!(!with("0").unwrap().services.is_facebook_on);
+        assert!(with("1").unwrap().services.is_facebook_on);
+        assert!(with("yes").is_err());
+    }
+
+    #[test]
+    fn the_time_to_look_is_shorter_only_for_tests() {
+        assert_eq!(read(&ACCESS).unwrap().look_after, Duration::from_mins(30));
+        let short = ("CC_LOOK_AFTER_SECONDS", "3");
+        assert!(read(&[ACCESS[0], ACCESS[1], short]).is_err());
+        let short = [ACCESS[0], ACCESS[1], short, ("CC_SERVICES_AT", "http://127.0.0.1:1")];
+        assert_eq!(read(&short).unwrap().look_after, Duration::from_secs(3));
     }
 
     #[test]

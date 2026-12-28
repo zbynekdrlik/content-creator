@@ -17,13 +17,16 @@ export class Clip {
   readonly slug = `klip-${process.env.TEST_WORKER_INDEX}-${Date.now()}-${number++}`;
   readonly title = `Skúšobný klip ${this.slug}`;
 
+  readonly folder = join(process.env.E2E_FOLDER!, 'clips', this.slug);
+  readonly video = join(this.folder, 'clip.mp4');
+
   constructor(readonly page: Page) {
-    const folder = join(process.env.E2E_FOLDER!, 'clips', this.slug);
+    const { folder } = this;
     mkdirSync(folder);
     const text = `Popis ${this.slug} #viera #nádej`;
     const texts = { instagram: { text }, facebook: { text }, youtube: { title: `Názov ${this.slug}`, text }, tiktok: { text } };
     writeFileSync(join(folder, 'clip.json'), JSON.stringify({ title: this.title, texts }));
-    copyFileSync(join(process.env.E2E_FOLDER!, 'test.mp4'), join(folder, 'clip.mp4'));
+    copyFileSync(join(process.env.E2E_FOLDER!, 'test.mp4'), this.video);
   }
 
   async open(): Promise<this> {
@@ -34,6 +37,13 @@ export class Clip {
 
   card(service: Service, page = this.page): Locator {
     return page.getByRole('region', { name: NAMES[service], exact: true });
+  }
+
+  /** The fingerprint of the video that the page plays. */
+  async watched(): Promise<string | null> {
+    const player = this.page.locator('video.player');
+    await expect(player).toHaveAttribute('src', /v=/);
+    return new URL(await player.evaluate((v: HTMLVideoElement) => v.src)).searchParams.get('v');
   }
 
   /** What is out of this clip on the fake services. */

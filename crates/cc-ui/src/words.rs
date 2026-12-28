@@ -3,8 +3,9 @@
 use cc_core::{Service, State};
 
 /// On the label beside the name of the service.
-pub const fn label(service: Service, state: State) -> &'static str {
+pub const fn label(service: Service, state: State, by_hand: bool) -> &'static str {
     match (state, service) {
+        (State::Draft, _) if by_hand => "Nahráva sa ručne",
         (State::Draft, _) => "Čaká na zverejnenie",
         (State::Publishing, _) => "Zverejňuje sa…",
         (State::Published, Service::Tiktok) => "Odoslané do aplikácie",
@@ -22,11 +23,21 @@ pub fn meaning(service: Service, state: State) -> Option<String> {
             "Video sa odosiela, môže to trvať niekoľko minút. Stránku môžete zavrieť.".into()
         }
         State::Failed => "Nič sa nezverejnilo. Môžete to skúsiť znova.".into(),
+        State::Unknown if service == Service::Tiktok => {
+            "Nevieme, či video prišlo do aplikácie TikTok. Pozrite sa v nej medzi správy a potom vyberte, čo ste tam našli.".into()
+        }
         State::Unknown => format!(
             "Nevieme, či sa video zverejnilo. Pozrite sa na účet {} a potom vyberte, čo ste tam našli.",
             service.name()
         ),
     })
+}
+
+/// Why "Video tam nie je" is off until `when`, a time of the day.
+pub fn too_early(when: &str) -> String {
+    format!(
+        "Ak tam video nie je, počkajte a pozrite sa znova: službe môže spracovanie trvať aj 30 minút. Že tam nie je, sa dá potvrdiť od {when}."
+    )
 }
 
 /// "Otvoriť na …"
@@ -66,9 +77,15 @@ mod tests {
     }
 
     #[test]
+    fn an_unknown_result_on_tiktok_is_looked_for_in_the_app() {
+        let told = meaning(Service::Tiktok, State::Unknown).unwrap();
+        assert!(told.contains("medzi správy") && !told.contains("zverejnilo"));
+    }
+
+    #[test]
     fn what_waits_in_tiktok_is_not_called_published() {
-        assert_eq!(label(Service::Youtube, State::Published), "Zverejnené");
-        assert_ne!(label(Service::Tiktok, State::Published), "Zverejnené");
+        assert_eq!(label(Service::Youtube, State::Published, false), "Zverejnené");
+        assert_ne!(label(Service::Tiktok, State::Published, false), "Zverejnené");
     }
 
     #[test]
@@ -76,8 +93,8 @@ mod tests {
         let told = meaning(Service::Instagram, State::Unknown).unwrap();
         assert!(told.contains("Nevieme") && told.contains("Instagram"));
         assert_ne!(
-            label(Service::Instagram, State::Unknown),
-            label(Service::Instagram, State::Failed)
+            label(Service::Instagram, State::Unknown, false),
+            label(Service::Instagram, State::Failed, false)
         );
     }
 }

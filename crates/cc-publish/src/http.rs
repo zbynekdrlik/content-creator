@@ -1,14 +1,10 @@
-use std::io::SeekFrom;
-use std::path::Path;
 use std::time::Duration;
 
 use reqwest::header::{CONTENT_LENGTH, HeaderMap};
 use reqwest::{Body, RequestBuilder};
 use serde_json::Value;
-use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
-use tokio_util::io::ReaderStream;
 
-use crate::{Failure, Why};
+use crate::{Failure, Video, Why};
 
 /// For everything but a video.
 pub const SHORT: Duration = Duration::from_secs(60);
@@ -35,10 +31,9 @@ impl Answer {
         serde_json::from_str(&self.body).unwrap_or(Value::Null)
     }
 
-    /// For the log and the person who mends it.
+    /// For the log and the person who mends it. [`crate::Services`] takes the secrets out.
     pub fn told(&self) -> String {
-        let body: String = self.body.chars().take(600).collect();
-        format!("HTTP {}: {body}", self.status)
+        format!("HTTP {}: {}", self.status, self.body)
     }
 
     /// When it is no good answer in a step that puts nothing out.
@@ -87,23 +82,7 @@ pub async fn ask(request: RequestBuilder) -> Result<Answer, Failure> {
     if answer.is_good() { Ok(answer) } else { Err(answer.failure()) }
 }
 
-fn file(error: std::io::Error) -> Failure {
-    Failure::certain(Why::File, error.to_string())
-}
-
-pub async fn size(video: &Path) -> Result<u64, Failure> {
-    Ok(tokio::fs::metadata(video).await.map_err(file)?.len())
-}
-
-/// Puts `length` bytes of the video from `from` into the request, without holding them in memory.
-pub async fn with_part(
-    request: RequestBuilder,
-    video: &Path,
-    from: u64,
-    length: u64,
-) -> Result<RequestBuilder, Failure> {
-    let mut open = tokio::fs::File::open(video).await.map_err(file)?;
-    open.seek(SeekFrom::Start(from)).await.map_err(file)?;
-    let part = ReaderStream::with_capacity(open.take(length), 256 * 1024);
-    Ok(request.header(CONTENT_LENGTH, length).body(Body::wrap_stream(part)))
+/// Puts `length` bytes of the video from `from` into the request.
+pub fn with_part(request: RequestBuilder, video: &Video, from: u64, length: u64) -> RequestBuilder {
+    request.header(CONTENT_LENGTH, length).body(Body::wrap_stream(video.part(from, length)))
 }

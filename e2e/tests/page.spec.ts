@@ -1,3 +1,5 @@
+import { copyFileSync, renameSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { SERVICES, expect, test, withoutAccounts } from './rig';
 
 test('from the list to a clip that plays from any place', async ({ page, clip }) => {
@@ -82,10 +84,73 @@ test('each service names the account where the clip goes', async ({ clip }) => {
   }
 });
 
-test('without an account the key is off', async ({ page, clip }) => {
+test('without an account the key is off, and the clip can be taken by hand', async ({ page, clip, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: withoutAccounts });
   await page.goto(`${withoutAccounts}/#/${clip.slug}`);
   for (const service of SERVICES) {
-    await expect(clip.card(service).getByText('Účet nie je pripojený.')).toBeVisible();
-    await expect(clip.card(service).getByRole('button', { name: 'Zverejniť' })).toBeDisabled();
+    const card = clip.card(service);
+    if (service === 'facebook') {
+      await expect(card.getByText('Na Facebook sa video nahráva ručne')).toBeVisible();
+      await expect(card.getByText('Nahráva sa ručne', { exact: true })).toBeVisible();
+      await expect(card.getByRole('button', { name: 'Zverejniť' })).toHaveCount(0);
+    } else {
+      await expect(card.getByText('Účet nie je pripojený.')).toBeVisible();
+      await expect(card.getByRole('button', { name: 'Zverejniť' })).toBeDisabled();
+    }
+    await card.getByRole('button', { name: 'Kopírovať popis' }).click();
+    await expect(card.getByRole('button', { name: 'Skopírované' })).toBeVisible();
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    expect(copied).toBe(`Popis ${clip.slug} #viera #nádej`);
+    const download = page.waitForEvent('download');
+    await card.getByRole('link', { name: 'Stiahnuť video' }).click();
+    const file = await download;
+    expect(file.suggestedFilename()).toBe(`${clip.slug}.mp4`);
+    expect(statSync(await file.path()).size).toBe(statSync(clip.video).size);
   }
+});
+
+test('an account that may do more than publish is not used', async ({ page, clip }) => {
+  await clip.behave('youtube', 'too-much');
+  const card = (await clip.open()).card('youtube');
+  await card.getByRole('button', { name: 'Zverejniť' }).click();
+  await expect(card.getByText('Nič sa nezverejnilo.')).toBeVisible();
+  await expect(card.getByText('smie viac než len nahrávať videá').first()).toBeVisible();
+  const publish = card.getByRole('button', { name: 'Zverejniť' });
+  await expect(publish).toBeDisabled();
+  expect(await clip.published('youtube')).toHaveLength(0);
+
+  // Connected anew, with nothing but the upload.
+  await clip.behave('youtube', 'good');
+  const now = new Date();
+  utimesSync(join(process.env.E2E_FOLDER!, 'accounts', 'youtube.json'), now, now);
+  await page.reload();
+  await publish.click();
+  await expect(card.getByText('Zverejnené', { exact: true })).toBeVisible();
+});
+
+test('a video that was changed has to be watched again', async ({ page, clip }) => {
+  const card = (await clip.open()).card('instagram');
+  const publish = card.getByRole('button', { name: 'Zverejniť' });
+  await expect(publish).toBeEnabled();
+  // Somebody puts a new video there; the page does not know yet, and the server refuses the press.
+  const fresh = join(clip.folder, 'fresh');
+  copyFileSync(clip.video, fresh);
+  writeFileSync(fresh, 'free', { flag: 'a' });
+  renameSync(fresh, clip.video);
+  const text = await card.getByLabel('Popis').inputValue();
+  const answer = await page.request.post(`/api/clips/${clip.slug}/instagram/publish`, {
+    data: { seen: { title: '', text }, fingerprint: await clip.watched() },
+  });
+  expect([answer.status(), await answer.json()]).toEqual([409, { why: 'videochanged' }]);
+
+  // Any change makes the page look again.
+  await clip.card('youtube').getByLabel('Popis').fill('x');
+  await clip.card('youtube').getByRole('button', { name: 'Uložiť' }).click();
+  await expect(page.getByText('Video sa medzitým zmenilo.')).toBeVisible();
+  await expect(publish).toBeDisabled();
+  await page.getByRole('button', { name: 'Prehrať nové video' }).click();
+  await expect(publish).toBeEnabled();
+  await publish.click();
+  await expect(card.getByText('Zverejnené', { exact: true })).toBeVisible();
+  expect((await clip.published('instagram'))[0].size).toBe(statSync(clip.video).size);
 });

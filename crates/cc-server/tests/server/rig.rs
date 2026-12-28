@@ -9,6 +9,9 @@ use reqwest::{Client, Method, StatusCode};
 use serde_json::Value;
 use tempfile::TempDir;
 
+pub const VIDEO: &[u8] = b"0123456789";
+/// Its SHA-256.
+pub const FINGERPRINT: &str = "84d89877f0d4041efb6bf91a16f0248f2fd573e6af05c19f96bedb9f882f7882";
 pub const CLIP: &str = "prvy-klip";
 pub const ADDRESS: &str = "https://example.org/nasa-stranka";
 
@@ -16,6 +19,8 @@ pub struct Rig {
     pub fake: Fake,
     pub base: String,
     pub http: Client,
+    pub app: App,
+    pub settings: Settings,
     pub folder: TempDir,
 }
 
@@ -33,7 +38,7 @@ pub fn proposal() -> Text {
 pub fn put_clip(folder: &Path, slug: &str) {
     let clip = folder.join("clips").join(slug);
     std::fs::create_dir_all(&clip).unwrap();
-    std::fs::write(clip.join("clip.mp4"), b"0123456789").unwrap();
+    std::fs::write(clip.join("clip.mp4"), VIDEO).unwrap();
     let file = serde_json::json!({ "title": "Prvý klip", "texts": {
         "instagram": { "text": "Návrh #viera" },
         "facebook": { "text": "Návrh #viera" },
@@ -55,13 +60,21 @@ impl Rig {
             cc_fake::connect(&accounts).unwrap();
         }
         let fake = Fake::default();
-        let settings = Settings::all_at(&listen(fake.clone().router()).await);
-        let services = Services::new(Some(accounts), settings).unwrap();
+        let base = listen(fake.clone().router()).await;
+        let settings = Settings { is_facebook_on: true, ..Settings::all_at(&base) };
+        Self::start(door, fake, settings, folder).await
+    }
+
+    /// A server on what is in the folder.
+    pub async fn start(door: Door, fake: Fake, settings: Settings, folder: TempDir) -> Self {
+        let at = folder.path();
+        let services = Services::new(Some(at.join("accounts")), settings.clone()).unwrap();
         let addresses = [(Service::Facebook, ADDRESS.to_owned())].into();
-        let store = Store::open(&at.join("db")).unwrap();
-        let app = App::new(door, Clips::new(at.join("clips")), store, services, addresses).unwrap();
-        let base = listen(app.router(&at.join("page"))).await;
-        Self { fake, base, http: Client::new(), folder }
+        let store = Store::open(&at.join("data")).unwrap();
+        let clips = Clips::new(at.join("clips"));
+        let app = App::new(door, clips, store, services, addresses, Duration::from_mins(30));
+        let base = listen(app.clone().router(&at.join("page"))).await;
+        Self { fake, base, http: Client::new(), app, settings, folder }
     }
 
     pub async fn new() -> Self {
@@ -76,7 +89,12 @@ impl Rig {
 
     pub async fn press(&self, service: Service, text: &Text) -> (StatusCode, Value) {
         let path = format!("/api/clips/{CLIP}/{}/publish", service.key());
-        self.ask(Method::POST, &path, &serde_json::json!({ "seen": text })).await
+        self.ask(
+            Method::POST,
+            &path,
+            &serde_json::json!({ "seen": text, "fingerprint": FINGERPRINT }),
+        )
+        .await
     }
 
     pub async fn post(&self, service: Service) -> api::Post {
@@ -95,9 +113,5 @@ impl Rig {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         panic!("it is still on its way after ten seconds");
-    }
-
-    pub fn store(&self) -> Store {
-        Store::open(&self.folder.path().join("db")).unwrap()
     }
 }
