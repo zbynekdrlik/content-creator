@@ -1,4 +1,4 @@
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -50,9 +50,21 @@ impl Accounts {
     }
 
     pub fn read<T: DeserializeOwned>(&self, service: Service) -> Option<T> {
+        self.read_at(service).map(|(account, _)| account)
+    }
+
+    /// The login, and when this very one was written.
+    pub fn read_at<T: DeserializeOwned>(&self, service: Service) -> Option<(T, SystemTime)> {
         let name = name(service);
-        let file = match std::fs::read(self.0.as_ref()?.join(&name)) {
-            Ok(file) => file,
+        let read = || -> std::io::Result<(Vec<u8>, SystemTime)> {
+            let folder = self.0.as_ref().ok_or(std::io::ErrorKind::NotFound)?;
+            let mut open = std::fs::File::open(folder.join(&name))?;
+            let mut file = Vec::new();
+            open.read_to_end(&mut file)?;
+            Ok((file, open.metadata()?.modified()?))
+        };
+        let (file, written) = match read() {
+            Ok(read) => read,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
             Err(error) => {
                 tracing::error!(name, %error, "the login cannot be read");
@@ -60,7 +72,7 @@ impl Accounts {
             }
         };
         match serde_json::from_slice(&file) {
-            Ok(account) => Some(account),
+            Ok(account) => Some((account, written)),
             Err(error) => {
                 // The words of serde may repeat a value of the file, which is a secret.
                 tracing::error!(
@@ -84,6 +96,21 @@ impl Accounts {
     /// When the login was written; another one has another time.
     pub fn written(&self, service: Service) -> Option<SystemTime> {
         std::fs::metadata(self.0.as_ref()?.join(name(service))).ok()?.modified().ok()
+    }
+
+    /// Writes a login that has come from the one of `written`, and says when. Not when somebody has
+    /// connected the account anew meanwhile: that login is the one that counts.
+    pub fn renew(
+        &self,
+        service: Service,
+        written: SystemTime,
+        account: &impl Serialize,
+    ) -> std::io::Result<SystemTime> {
+        if self.written(service) != Some(written) {
+            return Err(std::io::Error::other("the account was connected anew meanwhile"));
+        }
+        self.keep(service, account)?;
+        self.written(service).ok_or_else(|| std::io::ErrorKind::NotFound.into())
     }
 
     pub fn keep(&self, service: Service, account: &impl Serialize) -> std::io::Result<()> {

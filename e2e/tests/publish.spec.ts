@@ -143,10 +143,28 @@ test('a clip whose folder is gone can still be decided', async ({ page, clip }) 
   await page.goto('/');
   // Its title was in the folder too.
   await page.getByRole('link', { name: clip.slug }).click();
-  await expect(page.getByText('Priečinok s klipom už na serveri nie je.')).toBeVisible();
+  await expect(page.getByText('Priečinok s klipom už na serveri nie je. Treba ešte rozhodnúť')).toBeVisible();
   await expect(page.getByRole('region')).toHaveCount(1);
   await card.getByRole('button', { name: 'Video tam je', exact: true }).click();
-  await page.getByRole('link', { name: 'Všetky klipy' }).click();
-  await expect(page.getByRole('heading', { name: 'Klipy', exact: true })).toBeVisible();
-  await expect(page.getByRole('link', { name: clip.slug })).toHaveCount(0);
+  await expect(card.getByText('Zverejnené', { exact: true })).toBeVisible();
+  // A mistake can be taken back here too.
+  await card.getByRole('button', { name: 'To bol omyl' }).click();
+  await expect(card.getByText('Treba skontrolovať')).toBeVisible();
+});
+
+test('when the service does not answer, the person is told and decides', async ({ page, clip, allow }) => {
+  await clip.behave('youtube', 'lost');
+  const card = (await clip.open()).card('youtube');
+  await card.getByRole('button', { name: 'Zverejniť' }).click();
+  const missing = card.getByRole('button', { name: 'Video tam nie je' });
+  await expect(missing).toBeEnabled({ timeout: 20_000 });
+  allow(/status of 409/);
+  await missing.click();
+  await expect(card.getByText('Služba nám neodpovedala, či tam video je.')).toBeVisible({ timeout: 15_000 });
+  await expect(card.getByText('Treba skontrolovať')).toBeVisible();
+  await expect(missing).toBeEnabled();
+  await missing.click();
+  await expect(card.getByText('Čaká na zverejnenie')).toBeVisible();
+  await page.reload();
+  await expect(card.getByRole('button', { name: 'Zverejniť' })).toBeEnabled();
 });

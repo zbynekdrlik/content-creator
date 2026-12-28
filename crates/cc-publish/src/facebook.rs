@@ -2,7 +2,7 @@
 //! <https://developers.facebook.com/docs/video-api/guides/reels-publishing/>, read on 28.12.2026.
 //! Nobody sees anything before the phase `finish`.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use cc_core::Text;
 use serde_json::json;
@@ -47,6 +47,10 @@ impl Publish for Facebook<'_> {
         self.0.tools
     }
 
+    fn written(&self) -> SystemTime {
+        self.0.written
+    }
+
     async fn token(&self) -> Result<String, Trouble> {
         self.0.token(&permissions::FACEBOOK).await
     }
@@ -84,7 +88,7 @@ impl Publish for Facebook<'_> {
         let request = self.tools().http.get(at).query(&[("fields", "status")]);
         let status = match self.0.ask(token, request).await {
             Ok(status) => status,
-            Err(trouble) => return Look::Open(trouble.answer),
+            Err(trouble) => return trouble.into(),
         };
         if status.json()["status"]["publishing_phase"]["publish_status"] == "published" {
             // The guide names no address of the reel; the page has that of the account.

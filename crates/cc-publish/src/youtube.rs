@@ -5,7 +5,7 @@
 //! <https://support.google.com/youtube/answer/15424877>.
 
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use cc_core::Text;
 use reqwest::header::{CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE};
@@ -27,6 +27,7 @@ const TRIES: u32 = 6;
 pub struct Youtube<'a> {
     tools: Tools<'a>,
     account: Google,
+    written: SystemTime,
     /// The first of the counts that were the same.
     seen: Mutex<Option<Count>>,
 }
@@ -49,11 +50,11 @@ pub async fn check(tools: Tools<'_>, token: &str) -> Result<(), Trouble> {
 }
 
 impl<'a> Youtube<'a> {
-    pub fn new(tools: Tools<'a>, account: Google) -> Self {
+    pub fn new(tools: Tools<'a>, account: Google, written: SystemTime) -> Self {
         for secret in [&account.client_secret, &account.refresh_token] {
             tools.secrets.add(secret);
         }
-        Self { tools, account, seen: Mutex::default() }
+        Self { tools, account, written, seen: Mutex::default() }
     }
 
     /// Begins an upload. The answer is the address that takes the bytes. Who has it can go on with
@@ -159,6 +160,10 @@ impl Publish for Youtube<'_> {
         self.tools
     }
 
+    fn written(&self) -> SystemTime {
+        self.written
+    }
+
     /// <https://developers.google.com/identity/protocols/oauth2/web-server#offline>
     async fn token(&self) -> Result<String, Trouble> {
         let at = format!("{}/token", self.tools.settings.google_login);
@@ -256,7 +261,7 @@ impl Publish for Youtube<'_> {
         let count = match self.how_far(token, at, size).await {
             HowFar::Finished(answer) => return done(&answer).map_or_else(Look::Not, Look::Out),
             HowFar::Has(count) => count,
-            HowFar::Else(trouble) => return Look::Open(trouble.answer),
+            HowFar::Else(trouble) => return trouble.into(),
         };
         let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
         let apart = self.tools.settings.wait(APART);

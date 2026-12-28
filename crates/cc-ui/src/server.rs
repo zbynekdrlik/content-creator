@@ -58,13 +58,14 @@ pub async fn press(
     give(Request::post(&at), &api::Press { seen, fingerprint }).await
 }
 
-pub async fn take_back(slug: &str, service: Service) -> Answer<api::Clip> {
-    read(Request::post(&format!("{}/take-back", post(slug, service))).send().await).await
+/// `attempt` is the one that the person was shown.
+pub async fn take_back(slug: &str, service: Service, attempt: i64) -> Answer<api::Clip> {
+    let at = format!("{}/take-back", post(slug, service));
+    give(Request::post(&at), &api::TakeBack { attempt }).await
 }
 
-pub async fn looked(slug: &str, service: Service, is_there: bool) -> Answer<api::Clip> {
-    let at = format!("{}/looked", post(slug, service));
-    give(Request::post(&at), &api::Looked { is_there }).await
+pub async fn looked(slug: &str, service: Service, looked: api::Looked) -> Answer<api::Clip> {
+    give(Request::post(&format!("{}/looked", post(slug, service))), &looked).await
 }
 
 /// Loads now, at every change that the server tells of, and after every break of the connection.

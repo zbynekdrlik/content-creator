@@ -69,6 +69,8 @@ pub fn Card(
     let is_ready = Memo::new(move |_| connection.get() == Connection::Ready);
     let by_hand = Memo::new(move |_| connection.get() == Connection::ByHand);
     let is_said = Memo::new(move |_| post.with(|p| p.as_ref().is_some_and(|p| p.by_hand)));
+    let attempt = Memo::new(move |_| post.with(|p| p.as_ref().map_or(0, |p| p.attempt)));
+    let is_silent = Memo::new(move |_| post.with(|p| p.as_ref().is_some_and(|p| p.is_silent)));
     let is_open = Memo::new(move |_| state.get().edit().is_ok());
     let is_right = Memo::new(move |_| draft.with(|draft| problems(service, &draft.now).is_empty()));
 
@@ -121,20 +123,27 @@ pub fn Card(
         });
     };
     let looked = move |is_there: bool| {
+        // What the person sees at this moment, and not what comes later.
+        let looked = api::Looked {
+            is_there,
+            attempt: attempt.get_untracked(),
+            is_silent: is_silent.get_untracked(),
+        };
         if !begin() {
             return;
         }
         spawn_local(async move {
-            answered(server::looked(&slug.get_value(), service, is_there).await);
+            answered(server::looked(&slug.get_value(), service, looked).await);
         });
     };
 
     let take_back = move |_| {
+        let attempt = attempt.get_untracked();
         if !begin() {
             return;
         }
         spawn_local(async move {
-            answered(server::take_back(&slug.get_value(), service).await);
+            answered(server::take_back(&slug.get_value(), service, attempt).await);
         });
     };
 
@@ -220,6 +229,9 @@ pub fn Card(
             {account}
             <Outcome service post state />
             <Show when=move || state.get() == State::Unknown>
+                <Show when=move || is_silent.get()>
+                    <p class="problem">{words::SILENT}</p>
+                </Show>
                 {move || early.get().map(|when| view! { <p>{words::too_early(&when)}</p> })}
                 <div class="keys">
                     <button type="button" class="ws-key" disabled=is_busy on:click=move |_| looked(true)>

@@ -79,13 +79,9 @@ async fn after_an_unknown_result_somebody_has_to_look() {
     assert_eq!(why(told), api::Error::State(Refusal::LookFirst));
     assert_eq!(rig.fake.published().len(), 1);
 
-    let looked = looked("youtube");
-    assert_eq!(
-        rig.ask(Method::POST, &looked, &json!({ "is_there": true })).await.0,
-        StatusCode::OK
-    );
+    assert_eq!(say(&rig, Service::Youtube, true).await.0, StatusCode::OK);
     assert_eq!(rig.post(Service::Youtube).await.state, State::Published);
-    let again = rig.ask(Method::POST, &looked, &json!({ "is_there": false })).await;
+    let again = say(&rig, Service::Youtube, false).await;
     assert_eq!(again.0, StatusCode::CONFLICT);
 }
 
@@ -142,7 +138,7 @@ async fn the_next_server_asks_for_what_was_on_its_way() {
     rig.fake.behave("instagram", Mode::Lost);
     rig.press(Service::Instagram, &of(Service::Instagram)).await;
     assert_eq!(rig.result(Service::Instagram).await.state, State::Unknown);
-    let early = rig.ask(Method::POST, &looked("instagram"), &json!({ "is_there": false })).await;
+    let early = say(&rig, Service::Instagram, false).await;
     assert_eq!(
         (early.0, why(early.1)),
         (StatusCode::CONFLICT, api::Error::State(Refusal::TooEarly))
@@ -183,12 +179,15 @@ async fn it_is_there_can_be_taken_back() {
     rig.fake.behave("youtube", Mode::Lost);
     rig.press(Service::Youtube, &proposal()).await;
     rig.result(Service::Youtube).await;
-    rig.ask(Method::POST, &looked("youtube"), &json!({ "is_there": true })).await;
+    say(&rig, Service::Youtube, true).await;
     assert!(rig.post(Service::Youtube).await.by_hand);
     let back = format!("/api/clips/{CLIP}/youtube/take-back");
-    assert_eq!(rig.ask(Method::POST, &back, &json!(null)).await.0, StatusCode::OK);
+    assert_eq!(rig.ask(Method::POST, &back, &json!({ "attempt": 1 })).await.0, StatusCode::OK);
     assert_eq!(rig.post(Service::Youtube).await.state, State::Unknown);
-    assert_eq!(rig.ask(Method::POST, &back, &json!(null)).await.0, StatusCode::CONFLICT);
+    assert_eq!(
+        rig.ask(Method::POST, &back, &json!({ "attempt": 1 })).await.0,
+        StatusCode::CONFLICT
+    );
 }
 
 #[tokio::test]
@@ -297,10 +296,13 @@ async fn review_not_there_is_not_taken_without_asking() {
     rig.fake.behave("youtube", Mode::Slow);
     let press = json!({ "seen": proposal(), "fingerprint": FINGERPRINT });
     rig.ask(Method::POST, "/api/clips/druhy-klip/youtube/publish", &press).await;
-    let (status, told) =
-        rig.ask(Method::POST, &looked("youtube"), &json!({ "is_there": false })).await;
-    assert_eq!((status, &told["why"]), (StatusCode::CONFLICT, &json!("busy")));
-    assert_eq!(rig.post(Service::Youtube).await.state, State::Unknown);
+    // The other clip takes some seconds; then the service is asked, and it knows.
+    let no = answer(&rig, Service::Youtube, false).await;
+    rig.ask(Method::POST, &looked("youtube"), &no).await;
+    until("the result", async || rig.post(Service::Youtube).await.state == State::Published).await;
+    let what: Vec<_> =
+        rig.app.audit(CLIP, Service::Youtube).unwrap().into_iter().map(|a| a.what).collect();
+    assert_eq!(what, ["pressed", "unknown", "published"]);
 }
 
 /// The database refuses the result for a while.
@@ -336,7 +338,174 @@ async fn review_a_clip_without_its_folder_can_be_settled() {
         (&json!(CLIP), &json!("unknown"))
     );
     assert_eq!(shown[0]["posts"].as_array().unwrap().len(), 1);
-    let there = rig.ask(Method::POST, &looked("youtube"), &json!({ "is_there": true })).await;
+    let there = say(&rig, Service::Youtube, true).await;
     assert_eq!(there.0, StatusCode::OK);
-    assert_eq!(clips().await, json!([]));
+    // A mistake can be taken back here too.
+    let shown = clips().await;
+    assert_eq!(shown[0]["posts"][0]["by_hand"], json!(true));
+    let body = json!({ "attempt": shown[0]["posts"][0]["attempt"] });
+    let back = rig.ask(Method::POST, &format!("/api/clips/{CLIP}/youtube/take-back"), &body).await;
+    assert_eq!(back.0, StatusCode::OK);
+    assert_eq!(clips().await[0]["posts"][0]["state"], json!("unknown"));
+}
+
+fn db(rig: &Rig) -> rusqlite::Connection {
+    rusqlite::Connection::open(rig.folder.path().join("data/content-creator.db")).unwrap()
+}
+
+fn put_unknown(rig: &Rig, clip: &str, service: &str, place: &str) {
+    db(rig)
+        .execute(
+            "INSERT INTO posts (clip, service, state, title, text, place, since)
+             VALUES (?, ?, 'unknown', 'Názov', 'Návrh #viera', ?, 0)",
+            rusqlite::params![clip, service, place],
+        )
+        .unwrap();
+}
+
+/// What the page sends when somebody presses "Video tam je" or "Video tam nie je": with what it
+/// was shown.
+async fn answer(rig: &Rig, service: Service, is_there: bool) -> serde_json::Value {
+    let clip = rig.ask(Method::GET, &format!("/api/clips/{CLIP}"), &json!(null)).await.1;
+    let posts = clip["posts"].as_array().unwrap();
+    let post = posts.iter().find(|post| post["service"] == service.key()).unwrap();
+    json!({ "is_there": is_there, "attempt": post["attempt"], "is_silent": post["is_silent"] })
+}
+
+async fn say(rig: &Rig, service: Service, is_there: bool) -> (StatusCode, serde_json::Value) {
+    let body = answer(rig, service, is_there).await;
+    rig.ask(Method::POST, &looked(service.key()), &body).await
+}
+
+/// After a restart an old upload is asked for, and meanwhile somebody publishes anew.
+#[tokio::test]
+async fn t3_stale_place() {
+    let Rig { fake, settings, folder, .. } = Rig::new().await;
+    std::fs::rename(folder.path().join("data"), folder.path().join("old")).unwrap();
+    let settings = Settings { wait: Some(Duration::from_millis(300)), ..settings };
+    let rig = Rig::start(Door::Open("Ja".into()), fake, settings, folder).await;
+    // An old upload that never got a byte.
+    let accounts = rig.folder.path().join("accounts");
+    let services = cc_publish::Services::new(Some(accounts), rig.settings.clone()).unwrap();
+    let video = rig.folder.path().join("clips").join(CLIP).join("clip.mp4");
+    let video = cc_publish::Videos::default().open(&video).unwrap();
+    let place = std::sync::Mutex::new(String::new());
+    let keep = |new: &str| {
+        *place.lock().unwrap() = new.into();
+        Err("no".into())
+    };
+    services.publish(Service::Youtube, &video, &proposal(), &keep).await.unwrap_err();
+    let place = place.lock().unwrap().clone();
+    put_clip(rig.folder.path(), "iny-klip");
+    // This one is asked first and takes a while.
+    put_unknown(&rig, "iny-klip", "instagram", "999");
+    put_unknown(&rig, CLIP, "youtube", &place);
+    rig.app.begin().unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // YouTube has nothing of it and does not know more, so the person decides.
+    assert_eq!(say(&rig, Service::Youtube, false).await.0, StatusCode::OK);
+    rig.fake.behave("youtube", Mode::Lost);
+    assert_eq!(rig.press(Service::Youtube, &proposal()).await.0, StatusCode::OK);
+    for _ in 0..2000 {
+        if rig.post(Service::Youtube).await.state == State::Unknown {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(rig.fake.published().len(), 1);
+    rig.fake.behave("youtube", Mode::Good);
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    // What the old upload says is not about this one.
+    assert_eq!(rig.post(Service::Youtube).await.state, State::Unknown);
+    rig.press(Service::Youtube, &proposal()).await;
+    rig.result(Service::Youtube).await;
+    assert_eq!(rig.fake.published().len(), 1);
+}
+
+/// A page that was left open for a day.
+#[tokio::test]
+async fn an_old_tab_says_nothing_about_a_newer_attempt() {
+    let rig = impatient().await;
+    rig.fake.behave("instagram", Mode::Lost);
+    let press = async || {
+        rig.press(Service::Instagram, &of(Service::Instagram)).await;
+        assert_eq!(rig.result(Service::Instagram).await.state, State::Unknown);
+    };
+    press().await;
+    let [yes, no] = [true, false].map(|is_there| answer(&rig, Service::Instagram, is_there));
+    let (yes, no) = (yes.await, no.await);
+    let send = async |body| rig.ask(Method::POST, &looked("instagram"), body).await;
+    assert_eq!(send(&no).await.0, StatusCode::OK);
+    press().await;
+    for old in [&yes, &no] {
+        let (status, told) = send(old).await;
+        assert_eq!((status, &told["what"]), (StatusCode::CONFLICT, &json!("oldattempt")));
+    }
+    assert_eq!(rig.post(Service::Instagram).await.state, State::Unknown);
+    let yes = answer(&rig, Service::Instagram, true).await;
+    assert_eq!(send(&yes).await.0, StatusCode::OK);
+}
+
+/// "It is out" comes while the database cannot be written.
+#[tokio::test]
+async fn t3_settle_fails() {
+    let rig = impatient().await;
+    rig.fake.behave("youtube", Mode::Lost);
+    rig.press(Service::Youtube, &proposal()).await;
+    assert_eq!(rig.result(Service::Youtube).await.state, State::Unknown);
+    rig.fake.behave("youtube", Mode::Good);
+    let no = answer(&rig, Service::Youtube, false).await;
+    let other = db(&rig);
+    let held = std::thread::spawn(move || {
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        std::thread::sleep(Duration::from_secs(7));
+        other.execute_batch("ROLLBACK").unwrap();
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    rig.ask(Method::POST, &looked("youtube"), &no).await;
+    held.join().unwrap();
+    until("the result", async || rig.post(Service::Youtube).await.state == State::Published).await;
+    rig.press(Service::Youtube, &proposal()).await;
+    rig.result(Service::Youtube).await;
+    assert_eq!(rig.fake.published().len(), 1);
+}
+
+/// The service takes the question and never says a word.
+#[tokio::test]
+async fn t3_hanging_service() {
+    let rig = impatient().await;
+    let quiet = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let place = format!("10 http://{}/s", quiet.local_addr().unwrap());
+    put_unknown(&rig, CLIP, "youtube", &place);
+    // First the person is told that the service does not answer, and only then decides.
+    let no = answer(&rig, Service::Youtube, false).await;
+    let (status, told) = rig.ask(Method::POST, &looked("youtube"), &no).await;
+    assert_eq!((status, &told["why"]), (StatusCode::CONFLICT, &json!("silent")));
+    assert_eq!(rig.post(Service::Youtube).await.state, State::Unknown);
+    let no = answer(&rig, Service::Youtube, false).await;
+    assert_eq!(no["is_silent"], json!(true));
+    assert_eq!(rig.ask(Method::POST, &looked("youtube"), &no).await.0, StatusCode::OK);
+    assert_eq!(rig.post(Service::Youtube).await.state, State::Draft);
+}
+
+/// The service takes twelve seconds. The person does not wait so long, and the answer still counts.
+#[tokio::test]
+async fn a_question_goes_on_while_nobody_waits() {
+    let rig = Rig::new().await;
+    let slow = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let place = format!("10 http://{}/s", slow.local_addr().unwrap());
+    put_unknown(&rig, CLIP, "youtube", &place);
+    tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let (mut socket, _) = slow.accept().await.unwrap();
+        assert!(socket.read(&mut [0; 4096]).await.unwrap() > 0);
+        tokio::time::sleep(Duration::from_secs(12)).await;
+        let body = r#"{"id":"abc","status":{"uploadStatus":"uploaded","privacyStatus":"public"}}"#;
+        let head = format!("HTTP/1.1 201 Created\r\ncontent-length: {}\r\n\r\n", body.len());
+        socket.write_all(format!("{head}{body}").as_bytes()).await.unwrap();
+    });
+    let (status, told) = say(&rig, Service::Youtube, false).await;
+    assert_eq!((status, &told["why"]), (StatusCode::CONFLICT, &json!("busy")));
+    assert!(!rig.post(Service::Youtube).await.is_silent, "ten minutes are not over");
+    until("the answer", async || rig.post(Service::Youtube).await.state == State::Published).await;
 }

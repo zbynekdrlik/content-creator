@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use cc_core::api::Connection;
 use cc_core::{Service, Text};
 use cc_fake::{Fake, Mode};
-use cc_publish::{Done, Failure, GoogleLogin, Note, Services, Settings, Videos, Why};
+use cc_publish::{Done, Failure, GoogleLogin, Note, Said, Services, Settings, Videos, Why};
 use tempfile::TempDir;
 
 struct Rig {
@@ -415,7 +415,10 @@ async fn look(
     if is_patient {
         services.look(service, place).await
     } else {
-        services.look_now(service, place).await.expect("nobody else is there")
+        match services.look_now(service, place).await.expect("nobody else is there") {
+            Said::Sure(result) => result,
+            other => Err(Failure::unknown(format!("{other:?}"))),
+        }
     }
 }
 
@@ -544,5 +547,27 @@ async fn review_an_odd_answer_is_not_remembered() {
         assert!(rig.press(service).await.unwrap_err().is_certain(), "{service:?}");
         assert_eq!(rig.fake.published(), []);
         assert_eq!(rig.services.connection(service), Connection::Ready, "{service:?}");
+    }
+}
+
+/// Somebody connects the account anew while the old login is still being looked at.
+#[tokio::test]
+async fn review_a_new_login_is_not_refused_for_the_old_one() {
+    for service in Service::ALL {
+        let rig = Rig::new().await;
+        rig.fake.behave(service.key(), Mode::SlowTooMuch);
+        let login = rig.folder.path().join(format!("{}.json", service.key()));
+        let new = std::fs::read(&login).unwrap();
+        let connect = async {
+            while rig.fake.calls().is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            std::fs::write(&login, &new).unwrap();
+        };
+        let (checked, ()) = tokio::join!(rig.services.check(service), connect);
+        assert!(checked.is_err());
+        assert_eq!(rig.services.connection(service), Connection::Ready, "{service:?}");
+        assert_eq!(std::fs::read(&login).unwrap(), new, "{service:?}: the new login is lost");
     }
 }

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::Path as FilePath;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, Request, State};
@@ -12,22 +12,25 @@ use axum::routing::{get, post, put};
 use axum::{Extension, Json, Router};
 use cc_core::api::Connection;
 use cc_core::{Service, State as PostState, Text, api, problems};
-use cc_publish::{Done, Failure, Services, Video, Videos};
+use cc_publish::{Done, Failure, Said, Services, Video, Videos};
 use serde::Deserialize;
 use tokio::sync::broadcast;
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::set_header::SetResponseHeaderLayer;
 
+use crate::asks::{Asking, Asks, Stage};
 use crate::clips::Found;
-use crate::store::{Lost, Of};
+use crate::store::{Attempt, Looked, Of};
 use crate::{Audit, Clips, Door, Store};
 
 /// Something is said on a quiet connection, or Cloudflare ends it after 100 seconds.
 const QUIET: Duration = Duration::from_secs(30);
-/// So long a person waits for a service to say whether the video is there.
-const ANSWER: Duration = Duration::from_secs(30);
-/// The longest pause before a result is written once more.
+/// So long a person waits for a service to say whether the video is there. The question goes on.
+const ANSWER: Duration = Duration::from_secs(10);
+/// The longest pause before a result is written once more, and before a service is asked once more.
 const AGAIN: Duration = Duration::from_secs(30);
+/// So often it is tried to ask a service that is busy with another clip.
+const BUSY: Duration = Duration::from_secs(1);
 
 struct Inner {
     door: Door,
@@ -37,8 +40,16 @@ struct Inner {
     videos: Videos,
     addresses: BTreeMap<Service, String>,
     look_after: Duration,
+    asks: Asks,
     /// The slug of a clip that has changed.
     changed: broadcast::Sender<String>,
+}
+
+/// Where a result comes from.
+#[derive(Clone, Copy)]
+enum Late {
+    Press,
+    Look,
 }
 
 #[derive(Clone)]
@@ -65,6 +76,7 @@ impl IntoResponse for Refused {
             | api::Error::Changed
             | api::Error::VideoChanged
             | api::Error::Busy
+            | api::Error::Silent
             | api::Error::NotConnected => StatusCode::CONFLICT,
             api::Error::Text(_) => StatusCode::UNPROCESSABLE_ENTITY,
             api::Error::Server => StatusCode::INTERNAL_SERVER_ERROR,
@@ -85,8 +97,17 @@ impl App {
         addresses: BTreeMap<Service, String>,
         look_after: Duration,
     ) -> Self {
-        let (changed, videos) = (broadcast::Sender::new(64), Videos::default());
-        let inner = Inner { door, clips, store, services, videos, addresses, look_after, changed };
+        let inner = Inner {
+            door,
+            clips,
+            store,
+            services,
+            videos: Videos::default(),
+            addresses,
+            look_after,
+            asks: Asks::default(),
+            changed: broadcast::Sender::new(64),
+        };
         Self(Arc::new(inner))
     }
 
@@ -96,7 +117,7 @@ impl App {
     /// # Errors
     /// When the database is broken.
     pub fn begin(&self) -> Result<(), String> {
-        let lost = self.0.store.recover().map_err(|error| format!("{error:?}"))?;
+        let open = self.0.store.recover().map_err(|error| format!("{error:?}"))?;
         let app = self.clone();
         tokio::spawn(async move {
             for service in Service::ALL {
@@ -110,30 +131,85 @@ impl App {
                     );
                 }
             }
-            for lost in lost {
-                let Lost { clip, service, place } = lost;
-                let result = app.0.services.look(service, &place).await;
-                app.settle(&clip, service, result);
+            for attempt in open {
+                // It may have been decided while the ones before it were asked for.
+                let Some(place) = app.place(&attempt) else { continue };
+                let result = app.0.services.look(attempt.service, &place).await;
+                if result.as_ref().err().is_none_or(Failure::is_certain) {
+                    app.record(&attempt, Late::Look, result).await;
+                }
             }
         });
         Ok(())
     }
 
-    /// Keeps what the service has said for sure. Says whether it did.
-    fn settle(&self, clip: &str, service: Service, result: Result<Done, Failure>) -> bool {
-        if result.as_ref().is_err_and(|failure| !failure.is_certain()) {
-            return false;
-        }
-        let of = Of { clip, service, proposal: &Text::default() };
-        let is_settled = self.0.store.settle(of, result).is_ok();
-        self.tell(clip);
-        is_settled
+    /// Where to ask for an attempt, as long as its result is not known.
+    fn place(&self, attempt: &Attempt) -> Option<String> {
+        let row = self.0.store.attempt(attempt).ok()?;
+        row.place.filter(|_| row.state == PostState::Unknown)
     }
 
-    /// Asks the service once whether the video is there after all. Nothing when it was not asked.
-    async fn ask_now(self, Lost { clip, service, place }: Lost) -> Option<bool> {
-        let result = self.0.services.look_now(service, &place).await?;
-        Some(self.settle(&clip, service, result))
+    /// Writes a result down, and tries it for as long as the server lives. Until then nobody may
+    /// take it for one that is not known. After that the next start asks the service.
+    async fn record(&self, attempt: &Attempt, from: Late, result: Result<Done, Failure>) {
+        let mut pause = Duration::from_millis(100);
+        loop {
+            let (app, about, result) = (self.clone(), attempt.clone(), result.clone());
+            // The database may keep us waiting, and that belongs to a thread that may wait.
+            let written = tokio::task::spawn_blocking(move || match from {
+                Late::Press => app.0.store.finish(&about, result),
+                Late::Look => app.0.store.settle(&about, result),
+            });
+            match written.await {
+                Ok(Ok(_)) => break,
+                Ok(Err(api::Error::Server)) | Err(_) => {
+                    tracing::error!(?attempt, "the result is not written yet");
+                }
+                // It was decided meanwhile, or there is a newer attempt.
+                Ok(Err(error)) => {
+                    tracing::warn!(?attempt, ?error, "the result came too late");
+                    break;
+                }
+            }
+            tokio::time::sleep(pause).await;
+            pause = (pause * 2).min(AGAIN);
+        }
+        self.tell(&attempt.clip);
+    }
+
+    /// How long a service may be silent before a person decides without it: a third of the time after
+    /// which somebody can say at all that the video is not there, so ten minutes. One question ends
+    /// after three minutes at the latest (three requests of a minute), so it has been asked at least
+    /// three times by then, and forty minutes have gone by since the press.
+    fn silence(&self) -> Duration {
+        self.0.look_after / 3
+    }
+
+    /// Asks until the service has answered, or has been silent for too long. Nobody has to wait for
+    /// it: what it says is written down, also when the page is closed.
+    async fn keep_asking(self, attempt: Attempt, place: String, asking: Asking) {
+        loop {
+            let before = asking.now().since;
+            asking.since(before.or_else(|| Some(Instant::now())));
+            match self.0.services.look_now(attempt.service, &place).await {
+                None => {
+                    asking.since(before);
+                    tokio::time::sleep(BUSY).await;
+                }
+                Some(Said::Sure(result)) => {
+                    asking.stage(Stage::Writing);
+                    self.record(&attempt, Late::Look, result).await;
+                    return asking.stage(Stage::Settled);
+                }
+                Some(Said::Open) => return asking.stage(Stage::Open),
+                Some(Said::Silent) if asking.now().is_silent(self.silence()) => {
+                    asking.stage(Stage::Silent);
+                    // The page says it now.
+                    return self.tell(&attempt.clip);
+                }
+                Some(Said::Silent) => tokio::time::sleep(self.silence().min(AGAIN)).await,
+            }
+        }
     }
 
     /// The oldest first.
@@ -215,11 +291,15 @@ impl App {
 
     fn post(&self, of: Of) -> Result<api::Post, api::Error> {
         let row = self.0.store.post(of)?;
+        let attempt = Attempt { clip: of.clip.into(), service: of.service, number: row.attempt };
+        let ask = self.0.asks.about(&attempt).filter(|_| row.state == PostState::Unknown);
         Ok(api::Post {
             service: of.service,
             connection: self.0.services.connection(of.service),
             account: self.0.addresses.get(&of.service).cloned(),
             wait: row.wait(self.0.look_after),
+            attempt: row.attempt,
+            is_silent: ask.is_some_and(|ask| ask.is_silent(self.silence())),
             state: row.state,
             text: row.text,
             link: row.link,
@@ -271,29 +351,19 @@ impl App {
     }
 
     /// Ends with the result in the database, whatever happens on the way.
-    async fn publish(self, clip: String, service: Service, video: Video, text: Text) {
-        let (app, slug) = (self.clone(), clip.clone());
+    async fn publish(self, attempt: Attempt, video: Video, text: Text) {
+        let (app, about) = (self.clone(), attempt.clone());
         let sent = async move {
-            let keep = |place: &str| {
-                let of = Of { clip: &slug, service, proposal: &Text::default() };
-                app.0.store.keep(of, place).map_err(|error| format!("{error:?}"))
-            };
-            app.0.services.publish(service, &video, &text, &keep).await
+            let keep =
+                |place: &str| app.0.store.keep(&about, place).map_err(|error| format!("{error:?}"));
+            app.0.services.publish(about.service, &video, &text, &keep).await
         };
         // In a task of its own, so that a panic comes back as an error.
         let result = tokio::spawn(sent)
             .await
             .unwrap_or_else(|error| Err(Failure::unknown(error.to_string())));
-        let of = Of { clip: &clip, service, proposal: &Text::default() };
-        // Until it is written the page says that the clip is on its way, so it is tried for as long
-        // as the server lives. After that the next start asks the service.
-        let mut pause = Duration::from_millis(100);
-        while let Err(api::Error::Server) = self.0.store.finish(of, result.clone()) {
-            tracing::error!(clip, "the result is not written yet");
-            tokio::time::sleep(pause).await;
-            pause = (pause * 2).min(AGAIN);
-        }
-        self.tell(&clip);
+        // Until it is written the page says that the clip is on its way.
+        self.record(&attempt, Late::Press, result).await;
     }
 }
 
@@ -341,8 +411,12 @@ async fn clips(State(app): State<App>, Extension(Who(who)): Extension<Who>) -> A
 }
 
 async fn clip(State(app): State<App>, Path(slug): Path<String>) -> Answer<api::Clip> {
-    let found = app.0.clips.find(&slug).ok_or(api::Error::NotFound)?;
-    app.answer(found).await
+    let clip = app.answer_open(slug).await?;
+    // Neither a folder nor anything to decide.
+    if clip.is_gone && clip.posts.is_empty() {
+        return Err(api::Error::NotFound.into());
+    }
+    Ok(clip)
 }
 
 #[derive(Deserialize)]
@@ -420,7 +494,8 @@ async fn press(
     let row = app.0.store.press(Of { clip: &slug, service, proposal: &proposal }, &who, &seen)?;
     app.tell(&slug);
     // From here on it goes out, also when the person closes the page.
-    tokio::spawn(app.clone().publish(slug, service, video, row.text));
+    let attempt = Attempt { clip: slug, service, number: row.attempt };
+    tokio::spawn(app.clone().publish(attempt, video, row.text));
     app.answer(found).await
 }
 
@@ -428,31 +503,41 @@ async fn looked(
     State(app): State<App>,
     Extension(Who(who)): Extension<Who>,
     Path((slug, service)): Path<(String, String)>,
-    Json(api::Looked { is_there }): Json<api::Looked>,
+    Json(looked): Json<api::Looked>,
 ) -> Answer<api::Clip> {
     // Not `find`: the folder of the clip may be gone, and its result still has to be decided.
     let service = Service::from_key(&service).ok_or(api::Error::NotFound)?;
-    let of = Of { clip: &slug, service, proposal: &Text::default() };
+    let attempt = Attempt { clip: slug.clone(), service, number: looked.attempt };
     let after = app.0.look_after;
-    let row = app.0.store.post(of)?;
-    // The service is asked once more before another press is allowed: it may know better by now.
-    if !is_there
+    let row = app.0.store.attempt(&attempt)?;
+    let mut what = if looked.is_there { Looked::There } else { Looked::Missing };
+    // The service is asked before another press is allowed: it may know better by now.
+    if !looked.is_there
         && row.state == PostState::Unknown
         && row.wait(after) == 0
         && let Some(place) = row.place
     {
-        let lost = Lost { clip: slug.clone(), service, place };
-        // In a task of its own: broken off in the middle it could lose the new login of TikTok.
-        let ask = tokio::spawn(app.clone().ask_now(lost));
-        match tokio::time::timeout(ANSWER, ask).await {
-            Ok(Ok(Some(true))) => return app.answer_open(slug).await,
-            // It was asked and does not know, so the person who has looked decides.
-            Ok(Ok(Some(false))) => {}
-            // Busy with another clip, or too slow: nobody decides without its answer.
+        let mut ask = app.0.asks.ask(&attempt, |asking| {
+            tokio::spawn(app.clone().keep_asking(attempt.clone(), place, asking));
+        });
+        // Longer than this nobody waits, and the question goes on.
+        let _ = tokio::time::timeout(ANSWER, ask.wait_for(|ask| ask.is_over())).await;
+        let now = *ask.borrow();
+        match now.stage {
+            Stage::Settled => return app.answer_open(slug).await,
+            // It does not know, so the person who has looked decides.
+            Stage::Open => {}
+            // The person decides without the service, and has to know that.
+            _ if now.is_silent(app.silence()) => {
+                if !looked.is_silent {
+                    return Err(api::Error::Silent.into());
+                }
+                what = Looked::MissingAndSilent;
+            }
             _ => return Err(api::Error::Busy.into()),
         }
     }
-    app.0.store.looked(of, &who, is_there, after)?;
+    app.0.store.looked(&attempt, &who, what, after)?;
     app.tell(&slug);
     app.answer_open(slug).await
 }
@@ -461,9 +546,11 @@ async fn take_back(
     State(app): State<App>,
     Extension(Who(who)): Extension<Who>,
     Path((slug, service)): Path<(String, String)>,
+    Json(api::TakeBack { attempt }): Json<api::TakeBack>,
 ) -> Answer<api::Clip> {
     let service = Service::from_key(&service).ok_or(api::Error::NotFound)?;
-    app.0.store.take_back(Of { clip: &slug, service, proposal: &Text::default() }, &who)?;
+    let attempt = Attempt { clip: slug.clone(), service, number: attempt };
+    app.0.store.take_back(&attempt, &who)?;
     app.tell(&slug);
     app.answer_open(slug).await
 }

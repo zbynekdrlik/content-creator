@@ -59,6 +59,11 @@ pub struct Post {
     pub by_hand: bool,
     /// For so many seconds nobody can say yet that it is not there.
     pub wait: u32,
+    /// Which press this is about. Whoever decides about it says it back.
+    pub attempt: i64,
+    /// The service was asked whether the video is there and has not answered for so long that a
+    /// person may decide without it.
+    pub is_silent: bool,
     /// What there is to say about the last try, for the person.
     pub note: Option<String>,
     /// What the service itself answered, for whoever mends it.
@@ -86,6 +91,17 @@ pub struct Press {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Looked {
     pub is_there: bool,
+    /// The one that the person was shown.
+    pub attempt: i64,
+    /// The person was told that the service does not answer.
+    #[serde(default)]
+    pub is_silent: bool,
+}
+
+/// `POST /api/clips/{slug}/{service}/take-back`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TakeBack {
+    pub attempt: i64,
 }
 
 /// Why the server did not do it.
@@ -101,8 +117,10 @@ pub enum Error {
     /// Another video lies in the place of the one that was watched.
     VideoChanged,
     NotConnected,
-    /// The service could not be asked now.
+    /// The service has not said yet whether the video is there; it is being asked.
     Busy,
+    /// It has not answered for long, and the person has to know that before deciding.
+    Silent,
     /// The text breaks a rule of the service.
     Text(String),
     Server,
@@ -123,6 +141,9 @@ impl Error {
             Self::State(Refusal::TooEarly) => {
                 "Ešte je skoro. Službe môže spracovanie videa trvať až 30 minút, potom sa pozrite znova.".into()
             }
+            Self::State(Refusal::OldAttempt) => {
+                "Medzitým sa klip zverejňoval znova. Pozrite si, ako je na tom teraz.".into()
+            }
             Self::State(Refusal::NothingToConfirm) => "Stav klipu sa medzitým zmenil.".into(),
             Self::Changed => {
                 "Text medzitým zmenil niekto iný. Skopírujte si svoje zmeny a načítajte stránku znova."
@@ -133,7 +154,10 @@ impl Error {
                     .into()
             }
             Self::Busy => {
-                "Služby sa teraz nedá opýtať, či tam video nie je. Skúste to o pár minút znova.".into()
+                "Služba ešte neodpovedala, či tam video je. Pýtame sa jej ďalej, skúste to o pár minút znova.".into()
+            }
+            Self::Silent => {
+                "Služba neodpovedá, či tam video je. Pozrite sa na účet ešte raz a potom rozhodnite.".into()
             }
             Self::NotConnected => "Účet nie je pripojený.".into(),
             Self::Text(words) => words.clone(),
