@@ -47,6 +47,8 @@ impl Answer {
 
     pub fn trouble(&self) -> Trouble {
         let why = match self.status {
+            // The login is good, so connecting it again would not help.
+            401 if self.body.contains("youtubeSignupRequired") => Why::NoChannel,
             401 => Why::Login,
             500.. => Why::Unreachable,
             _ => Why::Refused,
@@ -106,4 +108,17 @@ pub async fn send_out(
 pub async fn ask(request: RequestBuilder) -> Result<Answer, Trouble> {
     let answer = send(request, SHORT).await?;
     if answer.is_good() { Ok(answer) } else { Err(answer.trouble()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_account_without_a_channel_is_no_bad_login() {
+        let why = |body| Answer::for_test(401, &[], body).trouble().why;
+        let told = r#"{"error": {"code": 401, "errors": [{"reason": "youtubeSignupRequired"}]}}"#;
+        assert_eq!(why(told), Why::NoChannel);
+        assert_eq!(why(r#"{"error": {"code": 401}}"#), Why::Login);
+    }
 }

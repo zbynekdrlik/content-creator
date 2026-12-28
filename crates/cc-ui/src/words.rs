@@ -1,5 +1,6 @@
 //! What the page says about a state. The words of the rules and errors are in `cc-core`.
 
+use cc_core::api::Visibility;
 use cc_core::{NoteState, Service, State};
 
 use crate::server;
@@ -48,6 +49,40 @@ pub fn too_early(when: &str) -> String {
         "Ak tam video nie je, počkajte a pozrite sa znova: službe môže spracovanie trvať aj 30 minút. Že tam nie je, sa dá potvrdiť od {when}."
     )
 }
+
+/// Before a press: who will see the video. Nothing when everybody will.
+pub const fn before(visibility: Visibility) -> Option<&'static str> {
+    match visibility {
+        Visibility::Public => None,
+        Visibility::Unlisted => Some(
+            "Video sa nahrá tak, že ho uvidí iba ten, kto má odkaz. Potom ho treba ešte zverejniť v YouTube Studiu.",
+        ),
+        Visibility::Private => Some(
+            "Video sa nahrá ako súkromné, verejnosť ho zatiaľ neuvidí. Potom ho treba ešte zverejniť v YouTube Studiu.",
+        ),
+    }
+}
+
+/// After a person has said that the video is there. When the service says it, it tells this too.
+pub const MAYBE_NOT_PUBLIC: &str = "Ak video ešte nie je verejné, zverejnite ho v YouTube Studiu.";
+
+/// What the key "Pripojiť YouTube" does. `account` is the name of our account.
+pub fn connect(account: Option<&str>) -> String {
+    let channel = match account {
+        Some(name) => format!("kanál {name}, na ktorý sa budú klipy nahrávať"),
+        None => "kanál, na ktorý sa budú klipy nahrávať".into(),
+    };
+    format!(
+        "Tlačidlo otvorí stránku Google. Vyberte na nej {channel}. Povolenie je iba na nahrávanie, videá sa ním nedajú zmazať. Nástroj staré videá nemení."
+    )
+}
+
+/// When the login has ended although nothing was wrong with it.
+pub const OVER: &str = "Prihlásenie na YouTube vypršalo alebo ho niekto zrušil. Pripojte ho znova.";
+
+/// Google's page opens in the place of this one.
+pub const SAVE_FIRST: &str =
+    "Najprv uložte rozpísané texty, aj pri ostatných klipoch. Inak by sa stratili.";
 
 /// On the label of a note.
 pub const fn note(state: NoteState) -> &'static str {
@@ -106,6 +141,19 @@ mod tests {
         {
             assert_eq!(number(n), told);
         }
+    }
+
+    #[test]
+    fn only_what_the_public_does_not_see_is_told_before() {
+        assert_eq!(before(Visibility::Public), None);
+        assert!(before(Visibility::Private).unwrap().contains("súkromné"));
+        assert!(before(Visibility::Unlisted).unwrap().contains("odkaz"));
+    }
+
+    #[test]
+    fn the_channel_to_choose_has_a_name() {
+        assert!(connect(Some("@nas-kanal")).contains("kanál @nas-kanal,"));
+        assert!(connect(None).contains("kanál, na ktorý"));
     }
 
     #[test]

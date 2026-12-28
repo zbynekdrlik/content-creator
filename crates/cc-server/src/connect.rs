@@ -1,6 +1,9 @@
+//! Connecting YouTube: from the page, and by the command `connect-youtube`.
+
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::extract::{Query, State};
@@ -15,15 +18,57 @@ use tokio::sync::mpsc;
 const PATIENCE: Duration = Duration::from_mins(15);
 
 /// What Google adds to the address when it sends the person back.
-#[derive(Deserialize)]
-struct Back {
+#[derive(Default, Deserialize)]
+pub struct Back {
     #[serde(default)]
-    state: String,
+    pub state: String,
     code: Option<String>,
     error: Option<String>,
 }
 
-type Try = (Arc<GoogleLogin>, mpsc::Sender<Result<(), String>>);
+impl Back {
+    /// The code, or the word with which Google says no. Whoever knows the state could write
+    /// anything there.
+    pub fn code(self) -> Result<String, String> {
+        match (self.code, self.error) {
+            (Some(code), None) => Ok(code),
+            (_, error) => Err(error.unwrap_or_default().chars().take(40).collect()),
+        }
+    }
+}
+
+/// A try that was begun on the page.
+pub struct Try {
+    pub login: GoogleLogin,
+    /// Where the person was.
+    pub clip: Option<String>,
+    begun: Instant,
+}
+
+/// The last try of each person.
+#[derive(Default)]
+pub struct Tries(Mutex<HashMap<String, Try>>);
+
+impl Tries {
+    pub fn begin(&self, who: &str, login: GoogleLogin, clip: Option<String>) {
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        all.retain(|_, one| one.begun.elapsed() < PATIENCE);
+        all.insert(who.into(), Try { login, clip, begun: Instant::now() });
+    }
+
+    /// The try of this person that `state` belongs to, once and not too late. An answer that is
+    /// not its own leaves it as it is.
+    pub fn take(&self, who: &str, state: &str) -> Option<Try> {
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if !all.get(who)?.login.is_ours(state) {
+            return None;
+        }
+        all.remove(who).filter(|one| one.begun.elapsed() < PATIENCE)
+    }
+}
+
+/// The one try of the command, and who waits for its end.
+type Waiting = (Arc<GoogleLogin>, mpsc::Sender<Result<(), String>>);
 
 fn page(status: StatusCode, words: &str) -> Response {
     let page = format!(
@@ -33,7 +78,7 @@ fn page(status: StatusCode, words: &str) -> Response {
     (status, [(header::REFERRER_POLICY, "no-referrer")], Html(page)).into_response()
 }
 
-async fn back(State((login, tell)): State<Try>, Query(back): Query<Back>) -> Response {
+async fn back(State((login, tell)): State<Waiting>, Query(back): Query<Back>) -> Response {
     // Not an answer to our question: a browser asks for an icon, and anybody can call this address.
     if !login.is_ours(&back.state) {
         return page(
@@ -41,10 +86,10 @@ async fn back(State((login, tell)): State<Try>, Query(back): Query<Back>) -> Res
             "Táto adresa nepatrí k práve prebiehajúcemu pripojeniu.",
         );
     }
-    let result = match (back.code, back.error) {
-        (Some(code), None) => login.finish(&back.state, &code).await,
-        // One word of a list, but whoever knows the state could write anything.
-        (_, error) => Err(format!("Google said no: {:.40}", error.unwrap_or_default())),
+    let state = back.state.clone();
+    let result = match back.code() {
+        Ok(code) => login.finish(&state, &code).await,
+        Err(error) => Err(format!("Google said no: {error}")),
     };
     let answer = match &result {
         Ok(()) => page(StatusCode::OK, "Účet YouTube je pripojený. Túto stránku môžete zavrieť."),
@@ -97,5 +142,51 @@ pub async fn connect_youtube(
     match result {
         Ok(Some(result)) => result,
         _ => Err("nobody has said yes in time".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A try, and the state that Google sends back.
+    fn login() -> (GoogleLogin, String) {
+        let folder = tempfile::tempdir().unwrap();
+        cc_fake::give_client(folder.path()).unwrap();
+        let settings = Settings::all_at("http://127.0.0.1:9");
+        let login = GoogleLogin::new(folder.path(), "http://127.0.0.1:9/".into(), settings);
+        let login = login.unwrap();
+        let address = reqwest::Url::parse(&login.address().unwrap()).unwrap();
+        let state = address.query_pairs().find(|(name, _)| name == "state").unwrap().1.into();
+        (login, state)
+    }
+
+    #[test]
+    fn a_try_is_of_one_person_and_is_used_once() {
+        let tries = Tries::default();
+        let (login, state) = login();
+        tries.begin("Jana", login, Some("klip".into()));
+        assert!(tries.take("Peter", &state).is_none(), "somebody else");
+        assert!(tries.take("Jana", "").is_none() && tries.take("Jana", "x").is_none());
+        // None of that has spoiled it.
+        assert_eq!(tries.take("Jana", &state).unwrap().clip.as_deref(), Some("klip"));
+        assert!(tries.take("Jana", &state).is_none(), "used");
+    }
+
+    #[test]
+    fn a_try_ends_after_fifteen_minutes_and_with_the_next_one() {
+        let tries = Tries::default();
+        for (minutes, is_there) in [(14, true), (15, false)] {
+            let (login, state) = login();
+            tries.begin("Jana", login, None);
+            let begun = Instant::now().checked_sub(Duration::from_mins(minutes)).unwrap();
+            tries.0.lock().unwrap().get_mut("Jana").unwrap().begun = begun;
+            assert_eq!(tries.take("Jana", &state).is_some(), is_there, "{minutes}");
+        }
+        let ((first, old), (second, new)) = (login(), login());
+        tries.begin("Jana", first, None);
+        tries.begin("Jana", second, None);
+        assert!(tries.take("Jana", &old).is_none());
+        assert!(tries.take("Jana", &new).is_some());
     }
 }

@@ -9,6 +9,9 @@ footer { display: flex; justify-content: space-between; gap: 16px; max-width: 10
 .problem { color: var(--red); }
 .trouble { position: sticky; top: 0; z-index: 1; padding: 10px 16px; background: var(--mute); color: #fff; text-align: center; }
 
+.came { margin-bottom: 8px; padding: 12px 14px; border: 1px solid var(--red); border-radius: 12px; background: var(--panel); }
+.came.good { border-color: var(--green); }
+
 .clips { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: 12px; margin: 0; padding: 0; list-style: none; }
 .clip { display: flex; gap: 14px; height: 100%; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: inherit; text-decoration: none; }
 .clip:hover { background: var(--hi); }

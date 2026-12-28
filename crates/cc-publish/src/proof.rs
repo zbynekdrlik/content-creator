@@ -27,6 +27,8 @@ pub enum Why {
     TooMuch,
     /// The login may not publish.
     TooLittle,
+    /// The Google account has no channel on YouTube.
+    NoChannel,
     /// The service does not want it.
     Refused,
     /// No answer, or one that makes no sense.
@@ -48,6 +50,9 @@ impl Why {
             Self::TooLittle => {
                 "Pripojeniu účtu chýba povolenie na nahrávanie. Účet treba pripojiť znova."
             }
+            Self::NoChannel => {
+                "Pripojený účet Google nemá na YouTube kanál. Zrušte mu prístup na myaccount.google.com/connections a pripojte ten, ktorý kanál má."
+            }
             Self::Refused => "Služba video odmietla.",
             Self::Unreachable => "Služba neodpovedala.",
             Self::File => "Súbor s videom sa nedá prečítať alebo sa počas odosielania zmenil.",
@@ -62,11 +67,13 @@ pub struct Trouble {
     pub why: Why,
     /// What the service answered, or what the network said.
     pub answer: String,
+    /// The service has said that this very login does not count, and never will again.
+    pub(crate) is_over: bool,
 }
 
 impl Trouble {
     pub(crate) fn new(why: Why, answer: impl Into<String>) -> Self {
-        Self { why, answer: answer.into() }
+        Self { why, answer: answer.into(), is_over: false }
     }
 
     pub(crate) fn cleaned(self, secrets: &Secrets) -> Self {

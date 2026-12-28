@@ -19,6 +19,8 @@ pub struct Config {
     pub accounts: Option<PathBuf>,
     /// Where each account is seen, for the person at the page.
     pub addresses: BTreeMap<Service, String>,
+    /// Where people open the page, without a slash at the end. Google sends them back there.
+    pub address: Option<String>,
     pub services: Settings,
     pub door: Door,
     /// How long after an unknown result somebody can say that the video is not there.
@@ -35,6 +37,23 @@ fn folder(
     match set(name) {
         Some(folder) => Ok(folder),
         None => Ok(set("HOME").ok_or("HOME is not set")?.join(usual)),
+    }
+}
+
+/// The address of the page: a whole host, because the address that Google knows is made from it.
+/// The one of a browser test is on this computer.
+fn public_address(address: &str, is_test: bool) -> Result<String, String> {
+    let is_right = |url: &reqwest::Url| {
+        let is_here = is_test && url.scheme() == "http" && url.host_str() == Some("127.0.0.1");
+        let is_whole = url.path() == "/" && url.query().is_none() && url.fragment().is_none();
+        (url.scheme() == "https" || is_here)
+            && is_whole
+            && url.username().is_empty()
+            && url.password().is_none()
+    };
+    match reqwest::Url::parse(address) {
+        Ok(url) if is_right(&url) => Ok(url.as_str().trim_end_matches('/').into()),
+        _ => Err("CC_ADDRESS has to be https://<host> and nothing more".into()),
     }
 }
 
@@ -92,6 +111,10 @@ impl Config {
             services.youtube_privacy = privacy;
         }
 
+        let address = var("CC_ADDRESS")
+            .map(|address| public_address(&address, stand_in.is_some()))
+            .transpose()?;
+
         let mut addresses = BTreeMap::new();
         for service in Service::ALL {
             let name = format!("CC_ADDRESS_{}", service.key().to_uppercase());
@@ -110,6 +133,7 @@ impl Config {
             page: var("CC_PAGE").map_or_else(|| "crates/cc-ui/dist".into(), PathBuf::from),
             accounts,
             addresses,
+            address,
             services,
             door,
             look_after,
@@ -213,6 +237,32 @@ mod tests {
         assert_eq!(config.accounts, None);
         assert_eq!(config.services.youtube_privacy, "public");
         assert!(config.services.youtube.starts_with("https://www.googleapis.com"));
+    }
+
+    #[test]
+    fn the_address_of_the_page_is_a_whole_host() {
+        let with = |address, more: &[_]| {
+            read(&[&[ACCESS[0], ACCESS[1], ("CC_ADDRESS", address)], more].concat())
+        };
+        let good = |address| with(address, &[]).unwrap().address;
+        assert_eq!(read(&ACCESS).unwrap().address, None);
+        assert_eq!(good("https://klipy.example").as_deref(), Some("https://klipy.example"));
+        assert_eq!(good("https://klipy.example/").as_deref(), Some("https://klipy.example"));
+        for bad in [
+            "klipy.example",
+            "http://klipy.example",
+            "http://127.0.0.1:1",
+            "https://klipy.example/x",
+            "https://klipy.example?x",
+            "https://klipy.example/#x",
+            "https://a@klipy.example",
+            "javascript:x",
+        ] {
+            assert!(with(bad, &[]).is_err(), "{bad}");
+        }
+        let test = [("CC_SERVICES_AT", "http://127.0.0.1:1")];
+        assert!(with("http://127.0.0.1:2", &test).is_ok());
+        assert!(with("http://klipy.example", &test).is_err());
     }
 
     #[test]

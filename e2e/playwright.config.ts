@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { defineConfig, devices } from '@playwright/test';
@@ -8,6 +8,7 @@ import { defineConfig, devices } from '@playwright/test';
 const PORT = Number(process.env.E2E_PORT ?? 18960);
 const FAKE = PORT + 1;
 const WITHOUT_ACCOUNTS = PORT + 2;
+const CONNECT = PORT + 3;
 
 // The workers read this file too, and have to find the same folder.
 process.env.E2E_FOLDER ??= mkdtempSync(join(tmpdir(), 'content-creator-e2e-'));
@@ -15,9 +16,16 @@ const folder = process.env.E2E_FOLDER;
 process.env.E2E_DATA = join(folder, `data-${PORT}`);
 process.env.E2E_FAKE = `http://127.0.0.1:${FAKE}`;
 process.env.E2E_WITHOUT_ACCOUNTS = `http://127.0.0.1:${WITHOUT_ACCOUNTS}`;
+process.env.E2E_CONNECT = `http://127.0.0.1:${CONNECT}`;
 
 if (process.env.TEST_WORKER_INDEX === undefined) {
   mkdirSync(join(folder, 'clips'), { recursive: true });
+  // The application at Google that cc-fake knows, and no login yet.
+  mkdirSync(join(folder, 'accounts-to-connect'), { recursive: true });
+  writeFileSync(
+    join(folder, 'accounts-to-connect', 'youtube-client.json'),
+    JSON.stringify({ web: { client_id: 'fake-app', client_secret: 'fake-app-word' } }),
+  );
   process.on('exit', () => rmSync(folder, { recursive: true, force: true }));
   // No recording of anybody. VP9, because the browser of the tests has no H.264.
   execFileSync('ffmpeg', [
@@ -75,5 +83,11 @@ export default defineConfig({
       ),
     }),
     server(WITHOUT_ACCOUNTS, {}),
+    server(CONNECT, {
+      CC_ACCOUNTS: join(folder, 'accounts-to-connect'),
+      CC_ADDRESS: `http://127.0.0.1:${CONNECT}`,
+      CC_ADDRESS_YOUTUBE: 'https://example.org/@ucet-youtube',
+      CC_YOUTUBE_PRIVACY: 'private',
+    }),
   ],
 });

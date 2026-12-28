@@ -41,12 +41,12 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()
 }
 
-struct Team {
+pub struct Team {
     base: String,
     asked: Arc<AtomicUsize>,
 }
 
-async fn team() -> Team {
+pub async fn team() -> Team {
     let asked = Arc::new(AtomicUsize::new(0));
     let count = asked.clone();
     let certs = move || async move {
@@ -63,6 +63,13 @@ async fn team() -> Team {
 fn claims(team: &Team) -> Value {
     json!({ "iss": team.base, "aud": ["our-app"], "email": "manager@example.org",
         "iat": now() - 10, "nbf": now() - 10, "exp": now() + 600 })
+}
+
+/// What Cloudflare sends along for a person who has logged in.
+pub fn token_of(team: &Team, email: &str) -> String {
+    let mut claims = claims(team);
+    claims["email"] = json!(email);
+    sign(&claims, &CLOUDFLARE, "one")
 }
 
 fn sign(claims: &Value, key: &Key, id: &str) -> String {
@@ -83,7 +90,7 @@ async fn ask(rig: &Rig, path: &str, token: Option<&str>) -> (StatusCode, String)
     (answer.status(), answer.text().await.unwrap())
 }
 
-async fn rig(team: &Team) -> Rig {
+pub async fn rig(team: &Team) -> Rig {
     Rig::with(Door::Access(Access::new(&team.base, "our-app".into()).unwrap()), true).await
 }
 
