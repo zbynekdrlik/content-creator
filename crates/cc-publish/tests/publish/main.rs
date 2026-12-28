@@ -197,3 +197,32 @@ async fn an_account_counts_when_its_file_can_be_read() {
     let failure = services.publish(Service::Youtube, &video, &Text::default()).await.unwrap_err();
     assert_eq!((failure.is_certain, failure.why), (true, Why::Login));
 }
+
+#[tokio::test]
+async fn an_error_after_the_publishing_call_is_looked_into() {
+    for service in [Service::Instagram, Service::Facebook] {
+        let rig = Rig::new().await;
+        rig.fake.behave(service.key(), Mode::ErrorButOut);
+        assert!(rig.press(service).await.is_ok(), "{service:?}: it is out");
+        rig.is_out_once(service);
+
+        let rig = Rig::new().await;
+        rig.fake.behave(service.key(), Mode::ErrorAndLost);
+        let failure = rig.press(service).await.unwrap_err();
+        assert!(!failure.is_certain, "{service:?} is out: {}", failure.answer);
+    }
+}
+
+#[tokio::test]
+async fn youtube_that_has_every_byte_is_only_asked_again() {
+    let rig = Rig::new().await;
+    rig.fake.behave("youtube", Mode::Whole);
+    assert!(rig.press(Service::Youtube).await.is_ok(), "it is out");
+    rig.is_out_once(Service::Youtube);
+
+    let rig = Rig::new().await;
+    rig.fake.behave("youtube", Mode::WholeAndLost);
+    let failure = rig.press(Service::Youtube).await.unwrap_err();
+    assert!(!failure.is_certain, "it is out: {}", failure.answer);
+    rig.is_out_once(Service::Youtube);
+}

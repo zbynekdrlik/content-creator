@@ -36,6 +36,14 @@ pub enum Mode {
     Half,
     /// The service takes the video and does not do quite what was asked.
     Partly,
+    /// Instagram and Facebook put the video out and answer with an error; the status tells the truth.
+    ErrorButOut,
+    /// The same, and the status does not tell either.
+    ErrorAndLost,
+    /// YouTube has every byte and the video is out, but it says 308 until it is asked again.
+    Whole,
+    /// YouTube has every byte and says only 308, for ever.
+    WholeAndLost,
 }
 
 impl Mode {
@@ -49,6 +57,10 @@ impl Mode {
             "lost-but-told" => Self::LostButTold,
             "half" => Self::Half,
             "partly" => Self::Partly,
+            "error-but-out" => Self::ErrorButOut,
+            "error-and-lost" => Self::ErrorAndLost,
+            "whole" => Self::Whole,
+            "whole-and-lost" => Self::WholeAndLost,
             _ => return None,
         })
     }
@@ -298,6 +310,7 @@ async fn youtube_bytes(
     if text_of(&headers, "content-range") == format!("bytes */{size}") {
         return match mode {
             Mode::Lost => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            Mode::WholeAndLost => resume(there),
             _ if is_out => youtube_video(id, "public"),
             _ => resume(there),
         };
@@ -313,6 +326,7 @@ async fn youtube_bytes(
     fake.put_out("youtube", id);
     match mode {
         Mode::Lost | Mode::LostButTold => hang_up(),
+        Mode::Whole | Mode::WholeAndLost => resume(size),
         Mode::Partly => youtube_video(id, "private"),
         _ => youtube_video(id, "public"),
     }
@@ -381,6 +395,7 @@ async fn instagram_publish(
     fake.put_out("instagram", id);
     match mode {
         Mode::Lost | Mode::LostButTold => hang_up(),
+        Mode::ErrorButOut | Mode::ErrorAndLost => graph_error(2, "try again later"),
         Mode::Partly => {
             Json(json!({ "id": format!("m{id}"), "config_issue": "CAPTION_NOT_ATTACHED" }))
                 .into_response()
@@ -411,6 +426,7 @@ async fn instagram_look(
     let mode = fake.mode("instagram").await;
     let code = match (is_out, there) {
         (true, _) if mode == Mode::Lost => "IN_PROGRESS",
+        (true, _) if mode == Mode::ErrorAndLost => "FINISHED",
         (true, _) => "PUBLISHED",
         (false, 0) => "IN_PROGRESS",
         (false, _) => "FINISHED",
@@ -460,6 +476,9 @@ async fn facebook_begin_or_end(
     if matches!(mode, Mode::Lost | Mode::LostButTold) {
         return hang_up();
     }
+    if matches!(mode, Mode::ErrorButOut | Mode::ErrorAndLost) {
+        return graph_error(1, "an unknown error");
+    }
     Json(json!({ "success": true })).into_response()
 }
 
@@ -493,7 +512,7 @@ async fn facebook_look(fake: &Fake, id: &str) -> Response {
     let status = match fake.mode("facebook").await {
         Mode::Partly => json!({ "video_status": "error", "processing_phase":
             { "status": "error", "error": { "message": "Resolution too low." } } }),
-        mode if is_out && mode != Mode::Lost => {
+        mode if is_out && !matches!(mode, Mode::Lost | Mode::ErrorAndLost) => {
             json!({ "video_status": "ready", "publishing_phase":
             { "status": "completed", "publish_status": "published" } })
         }
