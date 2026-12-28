@@ -11,7 +11,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Extension, Json, Router};
 use cc_core::api::Connection;
-use cc_core::{Service, State as PostState, Text, api, problems};
+use cc_core::{NoteState, Service, State as PostState, Text, api, note_problem, problems};
 use cc_publish::{Done, Failure, Said, Services, Video, Videos};
 use serde::Deserialize;
 use tokio::sync::broadcast;
@@ -31,6 +31,8 @@ const ANSWER: Duration = Duration::from_secs(10);
 const AGAIN: Duration = Duration::from_secs(30);
 /// So often it is tried to ask a service that is busy with another clip.
 const BUSY: Duration = Duration::from_secs(1);
+/// So long a question for a new note is held before it has to be asked again.
+const HOLD: Duration = Duration::from_secs(25);
 
 struct Inner {
     door: Door,
@@ -73,6 +75,7 @@ impl IntoResponse for Refused {
             api::Error::Login => StatusCode::FORBIDDEN,
             api::Error::NotFound => StatusCode::NOT_FOUND,
             api::Error::State(_)
+            | api::Error::Note(_)
             | api::Error::Changed
             | api::Error::VideoChanged
             | api::Error::Busy
@@ -236,6 +239,7 @@ impl App {
             .route("/api/clips", get(clips))
             .route("/api/clips/{slug}", get(clip))
             .route("/api/clips/{slug}/video", get(video))
+            .route("/api/clips/{slug}/notes", post(send_note))
             .route("/api/clips/{slug}/{service}", put(save))
             .route("/api/clips/{slug}/{service}/publish", post(press))
             .route("/api/clips/{slug}/{service}/looked", post(looked))
@@ -250,6 +254,17 @@ impl App {
             // Nobody puts the page into another one and leads a finger to its keys.
             .layer(always(header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'"))
             .layer(always(header::X_FRAME_OPTIONS, "DENY"))
+            .with_state(self)
+    }
+
+    /// What `cc-server notes` asks. Only for the socket in the data folder, which nobody but this
+    /// account can open: there is no guard.
+    pub fn notes_router(self) -> Router {
+        Router::new()
+            .route("/notes", get(open_notes))
+            .route("/notes/wait", get(wait_for_note))
+            .route("/notes/{id}/take", post(take_note))
+            .route("/notes/{id}/answer", post(answer_note))
             .with_state(self)
     }
 
@@ -278,6 +293,7 @@ impl App {
         let Some(file) = &found.file else {
             let title = slug.clone();
             let posts = self.open_posts(&slug)?;
+            let notes = self.0.store.notes(&slug)?;
             return Ok(api::Clip {
                 title,
                 slug,
@@ -285,6 +301,7 @@ impl App {
                 is_broken: true,
                 is_gone: false,
                 posts,
+                notes,
             });
         };
         let post = |service: Service| {
@@ -293,7 +310,8 @@ impl App {
         };
         let posts = Service::ALL.into_iter().map(post).collect::<Result<_, api::Error>>()?;
         let title = file.title.clone();
-        Ok(api::Clip { title, slug, fingerprint, is_broken: false, is_gone: false, posts })
+        let notes = self.0.store.notes(&slug)?;
+        Ok(api::Clip { title, slug, fingerprint, is_broken: false, is_gone: false, posts, notes })
     }
 
     fn post(&self, of: Of) -> Result<api::Post, api::Error> {
@@ -327,8 +345,17 @@ impl App {
     /// A clip whose folder somebody has taken away.
     fn gone(&self, slug: &str) -> Result<api::Clip, api::Error> {
         let posts = self.open_posts(slug)?;
+        let notes = self.0.store.notes(slug)?;
         let (title, slug) = (slug.into(), slug.into());
-        Ok(api::Clip { title, slug, fingerprint: None, is_broken: true, is_gone: true, posts })
+        Ok(api::Clip {
+            title,
+            slug,
+            fingerprint: None,
+            is_broken: true,
+            is_gone: true,
+            posts,
+            notes,
+        })
     }
 
     /// The clip as it is now, also without its folder.
@@ -477,6 +504,62 @@ async fn save(
     app.0.store.save(Of { clip: &slug, service, proposal: &proposal }, &who, &seen, text)?;
     app.tell(&slug);
     app.answer(found).await
+}
+
+async fn send_note(
+    State(app): State<App>,
+    Extension(Who(who)): Extension<Who>,
+    Path(slug): Path<String>,
+    Json(note): Json<api::SendNote>,
+) -> Answer<api::Clip> {
+    let found = app.0.clips.find(&slug).ok_or(api::Error::NotFound)?;
+    if let Some(problem) = note_problem(&note.text) {
+        return Err(api::Error::Text(problem).into());
+    }
+    app.0.store.send_note(&slug, &who, &note)?;
+    app.tell(&slug);
+    app.answer(found).await
+}
+
+async fn open_notes(State(app): State<App>) -> Answer<Vec<api::Note>> {
+    Ok(Json(app.0.store.open_notes()?))
+}
+
+/// The open notes as soon as nobody has taken one of them, or nothing after [`HOLD`].
+async fn wait_for_note(State(app): State<App>) -> Answer<Vec<api::Note>> {
+    // Before the first look, so that no note falls between the two.
+    let mut changed = app.0.changed.subscribe();
+    let end = tokio::time::Instant::now() + HOLD;
+    loop {
+        let open = app.0.store.open_notes()?;
+        if open.iter().any(|note| note.state == NoteState::Sent) {
+            return Ok(Json(open));
+        }
+        // Whoever has missed some changes just looks again.
+        if tokio::time::timeout_at(end, changed.recv()).await.is_err() {
+            return Ok(Json(Vec::new()));
+        }
+    }
+}
+
+async fn take_note(State(app): State<App>, Path(id): Path<i64>) -> Answer<api::Note> {
+    let note = app.0.store.take_note(id)?;
+    app.tell(&note.clip);
+    Ok(Json(note))
+}
+
+async fn answer_note(
+    State(app): State<App>,
+    Path(id): Path<i64>,
+    Json(api::AnswerNote { text }): Json<api::AnswerNote>,
+) -> Answer<api::Note> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(api::Error::Text("Odpoveď je prázdna.".into()).into());
+    }
+    let note = app.0.store.answer_note(id, text)?;
+    app.tell(&note.clip);
+    Ok(Json(note))
 }
 
 async fn press(

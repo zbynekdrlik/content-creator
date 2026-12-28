@@ -96,9 +96,11 @@ async fn without_a_token_there_is_only_the_version() {
         assert_eq!(ask(&rig, path, None).await.0, StatusCode::FORBIDDEN, "{path}");
     }
     assert_eq!(ask(&rig, "/api/status", None).await.0, StatusCode::OK);
-    let press = format!("{}/api/clips/{CLIP}/tiktok/publish", rig.base);
-    let answer = rig.http.post(press).json(&json!({})).send().await.unwrap();
-    assert_eq!(answer.status(), StatusCode::FORBIDDEN);
+    for what in ["tiktok/publish", "notes"] {
+        let press = format!("{}/api/clips/{CLIP}/{what}", rig.base);
+        let answer = rig.http.post(press).json(&json!({})).send().await.unwrap();
+        assert_eq!(answer.status(), StatusCode::FORBIDDEN, "{what}");
+    }
     // What anybody can write in a request is no login.
     let named = rig.http.get(format!("{}/api/clips", rig.base));
     let named = named.header("Cf-Access-Authenticated-User-Email", "manager@example.org");

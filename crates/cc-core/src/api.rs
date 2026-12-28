@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Refusal, Service, State, Text};
+use crate::{NoteRefusal, NoteState, Refusal, Service, State, Text};
 
 /// `GET /api/status`
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,6 +31,45 @@ pub struct Clip {
     /// The folder is not there any more; the clip stays until its results are known.
     pub is_gone: bool,
     pub posts: Vec<Post>,
+    /// The newest first.
+    pub notes: Vec<Note>,
+}
+
+/// What a person wants changed at a clip. Also a line of `cc-server notes`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Note {
+    pub id: i64,
+    pub clip: String,
+    pub state: NoteState,
+    /// The place in the video that it is about.
+    pub seconds: Option<u32>,
+    pub text: String,
+    pub who: String,
+    /// When it was sent, in UTC.
+    pub when: String,
+    /// Of the video that it is about.
+    pub fingerprint: Option<String>,
+    /// For the person who wrote it.
+    pub answer: Option<String>,
+    /// See [`SendNote`].
+    pub key: String,
+}
+
+/// `POST /api/clips/{slug}/notes`
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendNote {
+    /// The page makes a new one for every note and repeats it when it sends the same note again, so
+    /// that a note whose answer got lost is not there twice.
+    pub key: String,
+    pub text: String,
+    pub seconds: Option<u32>,
+    pub fingerprint: Option<String>,
+}
+
+/// `POST /notes/{id}/answer` of the socket.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerNote {
+    pub text: String,
 }
 
 /// How it stands with the account of a service.
@@ -115,6 +154,7 @@ pub enum Error {
     Login,
     NotFound,
     State(Refusal),
+    Note(NoteRefusal),
     /// Somebody saved another text meanwhile.
     Changed,
     /// Another video lies in the place of the one that was watched.
@@ -148,6 +188,9 @@ impl Error {
                 "Medzitým sa klip zverejňoval znova. Pozrite si, ako je na tom teraz.".into()
             }
             Self::State(Refusal::NothingToConfirm) => "Stav klipu sa medzitým zmenil.".into(),
+            Self::Note(NoteRefusal::NoSuchNote) => "Takáto pripomienka tu nie je.".into(),
+            Self::Note(NoteRefusal::AlreadyTaken) => "Na pripomienke sa už pracuje.".into(),
+            Self::Note(NoteRefusal::AlreadyDone) => "Pripomienka je už vybavená.".into(),
             Self::Changed => {
                 "Text medzitým zmenil niekto iný. Skopírujte si svoje zmeny a načítajte stránku znova."
                     .into()

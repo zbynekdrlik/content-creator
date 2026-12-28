@@ -1,3 +1,5 @@
+mod notes;
+
 use std::fs::File;
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::Path;
@@ -9,10 +11,11 @@ use cc_publish::{Done, Failure};
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 
 /// Each runs once, in this order. A new one goes to the end; none of these is ever changed.
-const MIGRATIONS: [&str; 3] = [
+const MIGRATIONS: [&str; 4] = [
     include_str!("../migrations/001_posts_and_audit.sql"),
     include_str!("../migrations/002_where_it_is_at_the_service.sql"),
     include_str!("../migrations/003_attempts.sql"),
+    include_str!("../migrations/004_notes.sql"),
 ];
 
 /// What we know about the clips, in SQLite. Every change is one transaction with its audit line.

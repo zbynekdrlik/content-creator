@@ -25,16 +25,24 @@ pub struct Config {
     pub look_after: Duration,
 }
 
+/// The folder that is set by `name`, or the `usual` one in the home.
+fn folder(
+    var: impl Fn(&str) -> Option<String>,
+    name: &str,
+    usual: &str,
+) -> Result<PathBuf, String> {
+    let set = |name: &str| var(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+    match set(name) {
+        Some(folder) => Ok(folder),
+        None => Ok(set("HOME").ok_or("HOME is not set")?.join(usual)),
+    }
+}
+
 impl Config {
     /// # Errors
     /// In words, when something is missing or two settings contradict each other.
     pub fn read(var: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
         let var = |name: &str| var(name).filter(|value| !value.is_empty());
-        let home = || var("HOME").map(PathBuf::from).ok_or("HOME is not set");
-        let folder = |name: &str, usual: &str| match var(name) {
-            Some(folder) => Ok(PathBuf::from(folder)),
-            None => home().map(|home| home.join(usual)),
-        };
 
         let port = match var("CC_PORT") {
             Some(port) => port.parse().map_err(|_| format!("CC_PORT is no port: {port}"))?,
@@ -97,8 +105,8 @@ impl Config {
 
         Ok(Self {
             port,
-            clips: folder("CC_CLIPS", "clips")?,
-            data: folder("CC_DATA", ".local/share/content-creator")?,
+            clips: folder(var, "CC_CLIPS", "clips")?,
+            data: Self::data(var)?,
             page: var("CC_PAGE").map_or_else(|| "crates/cc-ui/dist".into(), PathBuf::from),
             accounts,
             addresses,
@@ -106,6 +114,14 @@ impl Config {
             door,
             look_after,
         })
+    }
+
+    /// Where the data are; also for the command that asks about the notes.
+    ///
+    /// # Errors
+    /// When there is no home either.
+    pub fn data(var: impl Fn(&str) -> Option<String>) -> Result<PathBuf, String> {
+        folder(var, "CC_DATA", ".local/share/content-creator")
     }
 
     /// Which services, and at what addresses; also for the command that connects an account.
