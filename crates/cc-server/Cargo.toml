@@ -26,6 +26,7 @@ base64.workspace = true
 cc-fake.workspace = true
 futures-util.workspace = true
 tempfile = "3"
+tokio = { workspace = true, features = ["process"] }
 tokio-tungstenite = "0.29"
 
 [lints]

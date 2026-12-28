@@ -12,6 +12,7 @@ const WITHOUT_ACCOUNTS = PORT + 2;
 // The workers read this file too, and have to find the same folder.
 process.env.E2E_FOLDER ??= mkdtempSync(join(tmpdir(), 'content-creator-e2e-'));
 const folder = process.env.E2E_FOLDER;
+process.env.E2E_DATA = join(folder, `data-${PORT}`);
 process.env.E2E_FAKE = `http://127.0.0.1:${FAKE}`;
 process.env.E2E_WITHOUT_ACCOUNTS = `http://127.0.0.1:${WITHOUT_ACCOUNTS}`;
 

@@ -1,8 +1,9 @@
-use cc_core::{Service, State, api};
+use cc_core::{NoteState, Service, State, api};
 use leptos::prelude::*;
 
 use crate::Told;
 use crate::card::Card;
+use crate::notes::Notes;
 
 #[component]
 pub fn ClipPage(slug: String) -> impl IntoView {
@@ -44,6 +45,13 @@ pub fn ClipPage(slug: String) -> impl IntoView {
         let has = |clip: &api::Clip| clip.posts.iter().map(|post| post.service).collect::<Vec<_>>();
         clip.with(|clip| clip.as_ref().map(has).unwrap_or_default())
     });
+    let notes = Memo::new(move |_| {
+        clip.with(|clip| clip.as_ref().map(|clip| clip.notes.clone()).unwrap_or_default())
+    });
+    let has_open_note = Memo::new(move |_| {
+        notes.with(|all| NoteState::of_all(all).is_some_and(NoteState::is_open))
+    });
+    let stands = RwSignal::new(0);
     let address = move || {
         let watched = watched.get()?;
         Some(slug.with_value(|slug| format!("/api/clips/{slug}/video?v={watched}#t=0.1")))
@@ -63,7 +71,18 @@ pub fn ClipPage(slug: String) -> impl IntoView {
             <div class="one">
                 <div class="watch">
                     <Show when=move || !is_gone.get()>
-                        <video class="player" src=address controls playsinline preload="metadata"></video>
+                        <video
+                            class="player"
+                            src=address
+                            controls
+                            playsinline
+                            preload="metadata"
+                            on:timeupdate=move |event| {
+                                let video: web_sys::HtmlVideoElement = event_target(&event);
+                                stands.set(video.current_time() as u32);
+                            }
+                            on:emptied=move |_| stands.set(0)
+                        ></video>
                     </Show>
                     <Show when=move || is_new.get()>
                         <p class="problem" role="alert">
@@ -77,6 +96,7 @@ pub fn ClipPage(slug: String) -> impl IntoView {
                             "Prehrať nové video"
                         </button>
                     </Show>
+                    <Notes slug=slug.get_value() notes is_gone watched newest stands />
                 </div>
                 <div class="cards">
                     {move || {
@@ -92,7 +112,7 @@ pub fn ClipPage(slug: String) -> impl IntoView {
                     {move || {
                         let cards = services.get().into_iter().map(|service| {
                             let post = Memo::new(move |_| clip.with(|clip| find(clip.as_ref(), service)));
-                            view! { <Card slug=slug.get_value() service post watched is_new /> }
+                            view! { <Card slug=slug.get_value() service post watched is_new has_open_note /> }
                         });
                         cards.collect_view()
                     }}
