@@ -1,24 +1,44 @@
 use std::path::Path;
+use std::process::ExitCode;
 
 use cc_publish::Services;
+use cc_server::notes::{self, End};
 use cc_server::{App, Clips, Config, Store, connect_youtube};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing_subscriber::EnvFilter;
 
 const USAGE: &str = "cc-server                      the page, set by environment variables
-cc-server connect-youtube [--port <port>] [--redirect <https address that leads to it>]";
+cc-server connect-youtube [--port <port>] [--redirect <https address that leads to it>]
+cc-server notes list           the open notes of the page, one JSON object on a line
+cc-server notes wait [--timeout <seconds>]   the same, as soon as nobody has taken one of them;
+                               ends with 3 when the time is over
+cc-server notes take <id>
+cc-server notes answer <id> --text-file <file>";
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // Its output is read by a program, so no log is mixed into it.
+    if let Some((command, rest)) = args.split_first()
+        && command == "notes"
+    {
+        let command = notes::Command::read(rest).ok_or(USAGE)?;
+        return Ok(
+            match notes::run(&Config::data(var)?, command, &mut std::io::stdout()).await? {
+                End::Done => ExitCode::SUCCESS,
+                End::TimeIsOver => ExitCode::from(3),
+            },
+        );
+    }
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::fmt().with_env_filter(filter).init();
-    let args: Vec<String> = std::env::args().skip(1).collect();
     match args.split_first() {
-        None => serve().await,
-        Some((command, rest)) if command == "connect-youtube" => connect(rest).await,
-        Some(_) => Err(USAGE.into()),
+        None => serve().await?,
+        Some((command, rest)) if command == "connect-youtube" => connect(rest).await?,
+        Some(_) => return Err(USAGE.into()),
     }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn var(name: &str) -> Option<String> {
@@ -56,6 +76,8 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         config.look_after,
     );
     app.begin()?;
+    // The store holds the lock of the folder, so the socket there is ours.
+    let socket = notes::listen(&config.data)?;
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         port = config.port,
@@ -70,7 +92,8 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
     tokio::select! {
-        done = axum::serve(listener, app.router(&config.page)) => done?,
+        done = axum::serve(listener, app.clone().router(&config.page)) => done?,
+        done = axum::serve(socket, app.notes_router()) => done?,
         // What was on its way is told as unknown at the next start, and the service is asked.
         () = stop => tracing::info!("stopping"),
     }

@@ -3,6 +3,7 @@
 mod card;
 mod clip;
 mod list;
+mod notes;
 mod server;
 mod words;
 

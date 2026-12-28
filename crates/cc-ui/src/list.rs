@@ -1,7 +1,7 @@
 use cc_core::api::{self, Connection};
 use leptos::prelude::*;
 
-use crate::{Told, words};
+use crate::{Told, notes, words};
 
 #[component]
 pub fn List() -> impl IntoView {
@@ -33,6 +33,7 @@ fn Line(clip: api::Clip) -> impl IntoView {
             </span>
         }
     });
+    let notes = notes::label(&clip.notes);
     // A phone shows no picture of a video before it plays, unless it is asked for a moment of it.
     let version = clip.fingerprint.map(|v| format!("?v={v}")).unwrap_or_default();
     let picture = format!("/api/clips/{}/video{version}#t=1", clip.slug);
@@ -43,6 +44,7 @@ fn Line(clip: api::Clip) -> impl IntoView {
             <span class="about">
                 <strong>{clip.title}</strong>
                 {services.collect_view()}
+                {notes}
                 {clip.is_gone.then_some(view! { <span class="problem">"Priečinok s klipom už na serveri nie je."</span> })}
                 {(clip.is_broken && !clip.is_gone).then_some(view! { <span class="problem">"Chýbajú texty ku klipu."</span> })}
             </span>

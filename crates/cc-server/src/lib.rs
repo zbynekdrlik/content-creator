@@ -6,6 +6,7 @@ mod asks;
 mod clips;
 mod config;
 mod connect;
+pub mod notes;
 mod store;
 
 pub use access::{Access, Door};

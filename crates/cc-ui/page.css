@@ -22,6 +22,8 @@ footer { display: flex; justify-content: space-between; gap: 16px; max-width: 10
 .label.published { color: var(--green); }
 .label.failed { color: var(--red); }
 .label.unknown { color: var(--yellow); }
+.label.taken { color: var(--accent); }
+.label.done { color: var(--green); }
 
 .back { display: inline-block; padding: 8px 0; text-decoration: none; }
 .one { display: grid; gap: 16px; }
@@ -45,10 +47,16 @@ footer { display: flex; justify-content: space-between; gap: 16px; max-width: 10
 .card .main:enabled { border-color: var(--accent); background: var(--accent); color: #07070c; }
 .result { display: grid; gap: 8px; }
 .result:empty { display: none; }
+.notes ul { display: grid; gap: 14px; margin: 4px 0 0; padding: 0; list-style: none; }
+.notes li { display: grid; gap: 6px; padding-top: 14px; border-top: 1px solid var(--line); }
+.notes .state { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.said { white-space: pre-wrap; overflow-wrap: anywhere; }
+.answer { padding-left: 12px; border-left: 3px solid var(--green); }
+.notes .quiet { overflow-wrap: anywhere; }
+.card.notes textarea { min-height: 90px; }
 details { color: var(--muted); font-size: 14px; }
 code { display: block; margin-top: 6px; font: 600 13px/1.4 var(--mono); overflow-wrap: anywhere; }
 
 @media (min-width: 860px) {
   .one { grid-template-columns: 340px minmax(0, 1fr); align-items: start; }
-  .watch { position: sticky; top: 16px; }
 }
