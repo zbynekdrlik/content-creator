@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { type Locator, type Page, expect, test as base } from '@playwright/test';
@@ -46,6 +47,32 @@ export class Clip {
     return new URL(await player.evaluate((v: HTMLVideoElement) => v.src)).searchParams.get('v');
   }
 
+  get notes(): Locator {
+    return this.page.getByRole('region', { name: 'Pripomienky' });
+  }
+
+  /** Writes a note on the page and sends it. */
+  async note(text: string): Promise<void> {
+    await this.notes.getByLabel('Čo treba zmeniť?').fill(text);
+    await this.notes.getByRole('button', { name: 'Poslať pripomienku' }).click();
+    await expect(this.notes.getByRole('listitem').filter({ hasText: text })).toBeVisible();
+  }
+
+  /** What the session sees of this clip, by the command that it uses. */
+  openNotes(): { id: number; text: string; state: string; seconds: number | null; fingerprint: string }[] {
+    return command('list').filter((note) => note.clip === this.slug);
+  }
+
+  take(): void {
+    for (const note of this.openNotes()) command('take', String(note.id));
+  }
+
+  answer(text: string): void {
+    const file = join(process.env.E2E_FOLDER!, 'answer.txt');
+    writeFileSync(file, text);
+    for (const note of this.openNotes()) command('answer', String(note.id), '--text-file', file);
+  }
+
   /** What is out of this clip on the fake services. */
   async published(service: Service): Promise<{ title: string; text: string; size: number }[]> {
     const all = await (await this.page.request.get(`${fake}/fake/published`)).json();
@@ -60,6 +87,15 @@ export class Clip {
     const answer = await this.page.request.post(`${fake}/fake/${service}/${mode}`);
     expect(answer.ok()).toBe(true);
   }
+}
+
+/** `cc-server notes`, as the session runs it. */
+function command(...args: string[]) {
+  const told = execFileSync('../target/debug/cc-server', ['notes', ...args], {
+    env: { ...process.env, CC_DATA: process.env.E2E_DATA! },
+    encoding: 'utf8',
+  });
+  return told.split('\n').filter(Boolean).map((line) => JSON.parse(line));
 }
 
 export const test = base.extend<{ clip: Clip; said: string[]; allow: (line: RegExp) => void }>({
