@@ -40,6 +40,10 @@ pub enum Mode {
     TooMuch,
     /// Instagram stumbles once at each step and goes on.
     Stutter,
+    /// Instagram puts the video out, says that it was not ready, and tells the truth a little later.
+    NotReadyButOut,
+    /// The service does not say what the login may do.
+    NoScopes,
     /// The connection breaks when half of the video is there.
     Half,
     /// The service takes the video and does not do quite what was asked.
@@ -55,7 +59,9 @@ pub enum Mode {
 }
 
 impl Mode {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 16] = [
+        Self::NotReadyButOut,
+        Self::NoScopes,
         Self::Good,
         Self::Slow,
         Self::Refuse,
@@ -81,6 +87,8 @@ impl Mode {
             "lost" => Self::Lost,
             "lost-but-told" => Self::LostButTold,
             "half" => Self::Half,
+            "not-ready-but-out" => Self::NotReadyButOut,
+            "no-scopes" => Self::NoScopes,
             "too-much" => Self::TooMuch,
             "stutter" => Self::Stutter,
             "partly" => Self::Partly,
@@ -379,6 +387,9 @@ async fn google_told(State(fake): State<Fake>, Form(form): Fields) -> Response {
     if form.get("access_token").is_none_or(|token| token != TOKEN) {
         return refusal(StatusCode::BAD_REQUEST, json!({ "error": "invalid_token" }));
     }
+    if fake.mode("youtube").await == Mode::NoScopes {
+        return Json(json!({ "expires_in": "3568" })).into_response();
+    }
     let more = " https://www.googleapis.com/auth/youtube.force-ssl";
     let more = if fake.mode("youtube").await == Mode::TooMuch { more } else { "" };
     Json(json!({ "scope": format!("{YOUTUBE_UPLOAD}{more}"), "expires_in": "3568" }))
@@ -408,6 +419,9 @@ async fn meta_told(
         scopes.push("instagram_manage_contents");
     }
     let is_valid = mode != Mode::LoggedOut;
+    if mode == Mode::NoScopes {
+        return Json(json!({ "data": { "is_valid": true } })).into_response();
+    }
     Json(json!({ "data": { "is_valid": is_valid, "scopes": scopes } })).into_response()
 }
 
@@ -570,7 +584,10 @@ async fn instagram_publish(
     let id = id.unwrap_or_default();
     let mode = fake.mode("instagram").await;
     let presses = fake.count(id, |upload| &mut upload.presses);
-    if mode == Mode::Stutter && presses == 1 {
+    if mode == Mode::NotReadyButOut {
+        fake.put_out("instagram", id);
+    }
+    if matches!(mode, Mode::Stutter | Mode::NotReadyButOut) && presses == 1 {
         let error = json!({ "code": 9007, "error_subcode": 2_207_027, "message": "not ready" });
         return refusal(StatusCode::BAD_REQUEST, json!({ "error": error }));
     }
@@ -612,6 +629,7 @@ async fn instagram_look(
     }
     let code = match (is_out, there) {
         (true, _) if mode == Mode::Lost => "IN_PROGRESS",
+        (true, _) if mode == Mode::NotReadyButOut && looks == 2 => "FINISHED",
         (true, _) if mode == Mode::ErrorAndLost => "FINISHED",
         (true, _) => "PUBLISHED",
         (false, 0) => "IN_PROGRESS",
@@ -726,6 +744,9 @@ async fn tiktok_login(State(fake): State<Fake>, Form(form): Fields) -> Response 
     let refresh = login(inner.logins);
     let more = if mode == Mode::TooMuch { ",video.publish" } else { "" };
     let scope = format!("user.info.basic,video.upload{more}");
+    if mode == Mode::NoScopes {
+        return Json(json!({ "access_token": TOKEN, "refresh_token": refresh })).into_response();
+    }
     Json(json!({ "access_token": TOKEN, "refresh_token": refresh, "expires_in": 7200, "scope": scope }))
         .into_response()
 }

@@ -358,7 +358,7 @@ async fn what_was_written_down_is_enough_to_ask_later() {
     let failure = publish.await.unwrap_err();
     assert!(failure.is_certain, "what cannot be written down does not go out");
     let place = place.lock().unwrap().clone();
-    assert!(rig.services.look(Service::Youtube, &place, false).await.unwrap_err().is_certain);
+    assert!(rig.services.look(Service::Youtube, &place, true).await.unwrap_err().is_certain);
     assert_eq!(rig.fake.published(), []);
 }
 
@@ -444,4 +444,92 @@ async fn youtube_is_connected_with_the_one_permission() {
     let mode = std::fs::metadata(folder.join("youtube.json")).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
     rig.press(Service::Youtube).await.unwrap();
+}
+
+/// Our own trouble says nothing about a video that may be out.
+#[tokio::test]
+async fn review_account_gone() {
+    for service in Service::ALL {
+        let rig = Rig::new().await;
+        rig.fake.behave(service.key(), Mode::Lost);
+        assert!(!rig.press(service).await.unwrap_err().is_certain);
+        let login = rig.folder.path().join(format!("{}.json", service.key()));
+        std::fs::remove_file(login).unwrap();
+        for is_patient in [false, true] {
+            let failure = rig.services.look(service, &rig.place(), is_patient).await.unwrap_err();
+            assert!(!failure.is_certain, "{service:?} is out: {}", failure.answer);
+        }
+    }
+    let rig = Rig::new().await;
+    rig.fake.behave("facebook", Mode::Lost);
+    assert!(!rig.press(Service::Facebook).await.unwrap_err().is_certain);
+    let off = Settings { is_facebook_on: false, ..rig.settings.clone() };
+    let services = Services::new(Some(rig.folder.path().into()), off).unwrap();
+    let failure = services.look(Service::Facebook, &rig.place(), false).await.unwrap_err();
+    assert!(!failure.is_certain, "it is out: {}", failure.answer);
+}
+
+/// The same file is written over while it is uploaded.
+#[tokio::test]
+async fn review_overwritten() {
+    for (service, mode, size) in
+        [(Service::Youtube, Mode::Half, 100_000), (Service::Tiktok, Mode::Slow, 70_000_000)]
+    {
+        let mut rig = Rig::of_size(size).await;
+        let wait = Some(std::time::Duration::from_millis(700));
+        let slow = Settings { wait, ..rig.settings.clone() };
+        rig.services = Services::new(Some(rig.folder.path().into()), slow).unwrap();
+        rig.fake.behave(service.key(), mode);
+        let change = async {
+            while !rig.fake.calls().iter().any(|call| call.starts_with("PUT")) {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            std::fs::write(&rig.video, vec![b'N'; size + 20_000]).unwrap();
+        };
+        let (result, ()) = tokio::join!(rig.press(service), change);
+        assert!(result.is_err(), "{service:?}");
+        assert_eq!(rig.fake.published().len(), 0, "{service:?}: a mixed video is out");
+    }
+}
+
+#[tokio::test]
+async fn review_not_ready_but_out() {
+    let rig = Rig::new().await;
+    rig.fake.behave("instagram", Mode::NotReadyButOut);
+    let result = rig.press(Service::Instagram).await;
+    assert!(result.is_ok(), "it is out: {result:?}");
+    rig.is_out_once(Service::Instagram);
+}
+
+/// After a restart one answer may be older than the bytes that are still under way.
+#[tokio::test]
+async fn review_one_count_of_bytes_is_not_enough() {
+    let rig = Rig::new().await;
+    rig.fake.behave("youtube", Mode::Half);
+    let video = Videos::default().open(&rig.video).unwrap();
+    let place = Mutex::new(String::new());
+    let keep = |new: &str| {
+        *place.lock().unwrap() = new.into();
+        Err("the disk is full".into())
+    };
+    let text = Text::default();
+    assert!(rig.services.publish(Service::Youtube, &video, &text, &keep).await.is_err());
+    let place = place.lock().unwrap().clone();
+    let once = rig.services.look(Service::Youtube, &place, false).await.unwrap_err();
+    assert!(!once.is_certain, "{}", once.answer);
+    // The same count after a while: nobody sends any more, and an unfinished upload is no video.
+    let twice = rig.services.look(Service::Youtube, &place, true).await.unwrap_err();
+    assert!(twice.is_certain, "{}", twice.answer);
+}
+
+#[tokio::test]
+async fn review_an_odd_answer_is_not_remembered() {
+    for service in Service::ALL {
+        let rig = Rig::new().await;
+        rig.fake.behave(service.key(), Mode::NoScopes);
+        assert!(rig.press(service).await.unwrap_err().is_certain, "{service:?}");
+        assert_eq!(rig.fake.published(), []);
+        assert_eq!(rig.services.connection(service), Connection::Ready, "{service:?}");
+    }
 }

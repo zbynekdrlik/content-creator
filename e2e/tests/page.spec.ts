@@ -114,7 +114,7 @@ test('an account that may do more than publish is not used', async ({ page, clip
   const card = (await clip.open()).card('youtube');
   await card.getByRole('button', { name: 'Zverejniť' }).click();
   await expect(card.getByText('Nič sa nezverejnilo.')).toBeVisible();
-  await expect(card.getByText('smie viac než len nahrávať videá').first()).toBeVisible();
+  await expect(card.getByText('smie viac než len nahrávať videá')).toHaveCount(1);
   const publish = card.getByRole('button', { name: 'Zverejniť' });
   await expect(publish).toBeDisabled();
   expect(await clip.published('youtube')).toHaveLength(0);
@@ -128,7 +128,7 @@ test('an account that may do more than publish is not used', async ({ page, clip
   await expect(card.getByText('Zverejnené', { exact: true })).toBeVisible();
 });
 
-test('a video that was changed has to be watched again', async ({ page, clip }) => {
+test('a video that was changed has to be watched again', async ({ page, clip, allow }) => {
   const card = (await clip.open()).card('instagram');
   const publish = card.getByRole('button', { name: 'Zverejniť' });
   await expect(publish).toBeEnabled();
@@ -137,16 +137,11 @@ test('a video that was changed has to be watched again', async ({ page, clip }) 
   copyFileSync(clip.video, fresh);
   writeFileSync(fresh, 'free', { flag: 'a' });
   renameSync(fresh, clip.video);
-  const text = await card.getByLabel('Popis').inputValue();
-  const answer = await page.request.post(`/api/clips/${clip.slug}/instagram/publish`, {
-    data: { seen: { title: '', text }, fingerprint: await clip.watched() },
-  });
-  expect([answer.status(), await answer.json()]).toEqual([409, { why: 'videochanged' }]);
-
-  // Any change makes the page look again.
-  await clip.card('youtube').getByLabel('Popis').fill('x');
-  await clip.card('youtube').getByRole('button', { name: 'Uložiť' }).click();
-  await expect(page.getByText('Video sa medzitým zmenilo.')).toBeVisible();
+  allow(/status of 409/);
+  await publish.click();
+  await expect(card.getByText('Nič sa nezverejnilo. Pozrite si nové video')).toBeVisible();
+  // The page finds the new one by itself.
+  await expect(page.getByText('Video sa medzitým zmenilo. Pred')).toBeVisible();
   await expect(publish).toBeDisabled();
   await page.getByRole('button', { name: 'Prehrať nové video' }).click();
   await expect(publish).toBeEnabled();

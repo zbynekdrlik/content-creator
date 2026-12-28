@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use cc_core::api::Connection;
 use cc_core::{Refusal, Service, State, Text, api};
 use cc_fake::Mode;
@@ -6,7 +8,7 @@ use cc_server::Door;
 use reqwest::{Method, StatusCode};
 use serde_json::json;
 
-use crate::rig::{CLIP, Rig, VIDEO, proposal};
+use crate::rig::{CLIP, FINGERPRINT, Rig, VIDEO, proposal, put_clip};
 
 fn of(service: Service) -> Text {
     if service.has_title() { proposal() } else { Text { title: String::new(), ..proposal() } }
@@ -165,7 +167,7 @@ async fn the_next_server_asks_for_what_was_on_its_way() {
         if next.post(Service::Instagram).await.state == State::Published {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(next.post(Service::Instagram).await.state, State::Published);
     assert_eq!(next.fake.published().len(), 1);
@@ -198,7 +200,7 @@ async fn an_account_that_may_do_more_is_refused_at_the_start() {
         if rig.post(Service::Tiktok).await.connection != Connection::Ready {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(matches!(rig.post(Service::Tiktok).await.connection, Connection::Refused(_)));
     let (status, _) = rig.press(Service::Tiktok, &of(Service::Tiktok)).await;
@@ -244,4 +246,97 @@ async fn youtube_is_connected_by_a_command() {
     assert!(answer.text().await.unwrap().contains("je pripojený"));
     connecting.await.unwrap().unwrap();
     assert_eq!(rig.post(Service::Youtube).await.connection, Connection::Ready);
+}
+
+async fn until(what: &str, is_so: impl AsyncFn() -> bool) {
+    for _ in 0..500 {
+        if is_so().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("not in ten seconds: {what}");
+}
+
+/// A rig in which somebody can say at once that a video is not there.
+async fn impatient() -> Rig {
+    let Rig { fake, settings, folder, .. } = Rig::new().await;
+    std::fs::rename(folder.path().join("data"), folder.path().join("old")).unwrap();
+    Rig::waiting(Door::Open("Ja".into()), fake, settings, folder, Duration::ZERO).await
+}
+
+/// The login is taken away while a result is unknown: the clip must not go out a second time.
+#[tokio::test]
+async fn review_twice() {
+    let rig = Rig::new().await;
+    rig.fake.behave("youtube", Mode::Lost);
+    rig.press(Service::Youtube, &proposal()).await;
+    assert_eq!(rig.result(Service::Youtube).await.state, State::Unknown);
+    let login = rig.folder.path().join("accounts/youtube.json");
+    let kept = std::fs::read(&login).unwrap();
+    std::fs::remove_file(&login).unwrap();
+    // What a restart does.
+    rig.app.begin().unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(rig.post(Service::Youtube).await.state, State::Unknown);
+    std::fs::write(&login, kept).unwrap();
+    rig.fake.behave("youtube", Mode::Good);
+    rig.press(Service::Youtube, &proposal()).await;
+    rig.result(Service::Youtube).await;
+    assert_eq!(rig.fake.published().len(), 1);
+}
+
+/// While the service is busy with another clip it cannot be asked, and nobody may go on without.
+#[tokio::test]
+async fn review_not_there_is_not_taken_without_asking() {
+    let rig = impatient().await;
+    rig.fake.behave("youtube", Mode::Lost);
+    rig.press(Service::Youtube, &proposal()).await;
+    assert_eq!(rig.result(Service::Youtube).await.state, State::Unknown);
+    put_clip(rig.folder.path(), "druhy-klip");
+    rig.fake.behave("youtube", Mode::Slow);
+    let press = json!({ "seen": proposal(), "fingerprint": FINGERPRINT });
+    rig.ask(Method::POST, "/api/clips/druhy-klip/youtube/publish", &press).await;
+    let (status, told) =
+        rig.ask(Method::POST, &looked("youtube"), &json!({ "is_there": false })).await;
+    assert_eq!((status, &told["why"]), (StatusCode::CONFLICT, &json!("busy")));
+    assert_eq!(rig.post(Service::Youtube).await.state, State::Unknown);
+}
+
+/// The database refuses the result for a while.
+#[tokio::test]
+async fn review_a_result_is_written_as_soon_as_it_can_be() {
+    let rig = Rig::new().await;
+    let db = rusqlite::Connection::open(rig.folder.path().join("data/content-creator.db")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER broken BEFORE INSERT ON audit WHEN NEW.who = 'server'
+         BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;",
+    )
+    .unwrap();
+    rig.press(Service::Youtube, &proposal()).await;
+    until("it is out", async || rig.fake.published().len() == 1).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(rig.post(Service::Youtube).await.state, State::Publishing);
+    db.execute_batch("DROP TRIGGER broken").unwrap();
+    until("the result", async || rig.post(Service::Youtube).await.state == State::Published).await;
+}
+
+/// Somebody has tidied up the folder before the result was known.
+#[tokio::test]
+async fn review_a_clip_without_its_folder_can_be_settled() {
+    let rig = Rig::new().await;
+    rig.fake.behave("youtube", Mode::Lost);
+    rig.press(Service::Youtube, &proposal()).await;
+    assert_eq!(rig.result(Service::Youtube).await.state, State::Unknown);
+    std::fs::remove_dir_all(rig.folder.path().join("clips").join(CLIP)).unwrap();
+    let clips = async || rig.ask(Method::GET, "/api/clips", &json!(null)).await.1["clips"].clone();
+    let shown = clips().await;
+    assert_eq!(
+        (&shown[0]["slug"], &shown[0]["posts"][0]["state"]),
+        (&json!(CLIP), &json!("unknown"))
+    );
+    assert_eq!(shown[0]["posts"].as_array().unwrap().len(), 1);
+    let there = rig.ask(Method::POST, &looked("youtube"), &json!({ "is_there": true })).await;
+    assert_eq!(there.0, StatusCode::OK);
+    assert_eq!(clips().await, json!([]));
 }
