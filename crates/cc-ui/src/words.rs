@@ -33,6 +33,9 @@ pub fn meaning(service: Service, state: State) -> Option<String> {
     })
 }
 
+/// When the person has to decide without the service.
+pub const SILENT: &str = "Služba nám neodpovedala, či tam video je. Pozrite sa na účet ešte raz. Ak tam video nie je, potvrďte to a budete ho môcť zverejniť znova. Ak by sa predsa len objavilo neskôr, vyšlo by dvakrát.";
+
 /// Why "Video tam nie je" is off until `when`, a time of the day.
 pub fn too_early(when: &str) -> String {
     format!(

@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use cc_core::api::Connection;
 use cc_core::{Service, Text};
 use cc_fake::{Fake, Mode};
-use cc_publish::{Done, Failure, GoogleLogin, Note, Services, Settings, Videos, Why};
+use cc_publish::{Done, Failure, GoogleLogin, Note, Said, Services, Settings, Videos, Why};
 use tempfile::TempDir;
 
 struct Rig {
@@ -415,7 +415,10 @@ async fn look(
     if is_patient {
         services.look(service, place).await
     } else {
-        services.look_now(service, place).await.expect("nobody else is there")
+        match services.look_now(service, place).await.expect("nobody else is there") {
+            Said::Sure(result) => result,
+            other => Err(Failure::unknown(format!("{other:?}"))),
+        }
     }
 }
 

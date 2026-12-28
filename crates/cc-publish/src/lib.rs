@@ -75,8 +75,27 @@ impl Note {
 enum Look {
     Out(Done),
     Not(NotOut),
-    /// The service does not say yet, or did not answer.
+    /// The service has answered, and does not know yet.
     Open(String),
+    /// It could not be asked, or its answer says nothing about the video.
+    Silent(String),
+}
+
+impl From<Trouble> for Look {
+    fn from(trouble: Trouble) -> Self {
+        Self::Silent(trouble.answer)
+    }
+}
+
+/// What a person who waits gets to know from one question.
+#[derive(Debug)]
+pub enum Said {
+    /// It is out, or surely not out.
+    Sure(Result<Done, Failure>),
+    /// The service has answered, and does not know.
+    Open,
+    /// The service has not answered.
+    Silent,
 }
 
 /// Writes down where the video is at the service, so that it can be asked for after a restart.
@@ -95,6 +114,9 @@ trait Publish: Sync {
     const PACE: (Duration, usize);
 
     fn tools(&self) -> Tools<'_>;
+
+    /// When the login was written that this client uses.
+    fn written(&self) -> SystemTime;
 
     /// A token whose permissions were asked for and are neither more nor less than they should be.
     fn token(&self) -> impl Future<Output = Result<String, Trouble>> + Send;
@@ -126,7 +148,7 @@ trait Publish: Sync {
                 match self.look_once(token, place).await {
                     Look::Out(done) => return Ok(done),
                     Look::Not(not_out) => return Err(not_out.into()),
-                    Look::Open(told) => last = told,
+                    Look::Open(told) | Look::Silent(told) => last = told,
                 }
                 tokio::time::sleep(self.tools().settings.wait(Self::PACE.0)).await;
             }
@@ -239,23 +261,23 @@ macro_rules! with_client {
         let accounts = &$services.accounts;
         match $service {
             Service::Youtube => {
-                let account = accounts.read($service).ok_or_else(gone)?;
-                let $client = youtube::Youtube::new($tools, account);
+                let (account, written) = accounts.read_at($service).ok_or_else(gone)?;
+                let $client = youtube::Youtube::new($tools, account, written);
                 $run
             }
             Service::Instagram => {
-                let account = accounts.read($service).ok_or_else(gone)?;
-                let $client = instagram::Instagram(meta::Graph::new($tools, account));
+                let (account, written) = accounts.read_at($service).ok_or_else(gone)?;
+                let $client = instagram::Instagram(meta::Graph::new($tools, account, written));
                 $run
             }
             Service::Facebook => {
-                let account = accounts.read($service).ok_or_else(gone)?;
-                let $client = facebook::Facebook(meta::Graph::new($tools, account));
+                let (account, written) = accounts.read_at($service).ok_or_else(gone)?;
+                let $client = facebook::Facebook(meta::Graph::new($tools, account, written));
                 $run
             }
             Service::Tiktok => {
-                let account = accounts.read($service).ok_or_else(gone)?;
-                let $client = tiktok::Tiktok::new($tools, accounts, account);
+                let (account, written) = accounts.read_at($service).ok_or_else(gone)?;
+                let $client = tiktok::Tiktok::new($tools, accounts, account, written);
                 $run
             }
         }
@@ -361,40 +383,42 @@ impl Services {
     /// Certain only when the service says that it is not out. Trouble of our own, such as a login
     /// that is gone, is unknown.
     pub async fn look(&self, service: Service, place: &str) -> Result<Done, Failure> {
-        let _alone = self.busy[service as usize].lock().await;
-        self.look_alone(service, place, true).await
+        let (_alone, secrets) = (self.busy[service as usize].lock().await, Secrets::default());
+        let tools = self.tools(&secrets);
+        let look = async {
+            self.usable(service)?;
+            with_client!(self, service, tools, client => {
+                let token = self.token(service, &client).await?;
+                client.look(&token, place, String::new()).await
+            })
+        };
+        cleaned(look.await, &secrets)
     }
 
     /// The same with one question, for somebody who waits. Nothing when the service is busy with
     /// another clip and was not asked.
-    pub async fn look_now(&self, service: Service, place: &str) -> Option<Result<Done, Failure>> {
+    pub async fn look_now(&self, service: Service, place: &str) -> Option<Said> {
         let _alone = self.busy[service as usize].try_lock().ok()?;
-        Some(self.look_alone(service, place, false).await)
-    }
-
-    async fn look_alone(
-        &self,
-        service: Service,
-        place: &str,
-        is_patient: bool,
-    ) -> Result<Done, Failure> {
         let secrets = Secrets::default();
         let tools = self.tools(&secrets);
         let look = async {
             self.usable(service)?;
             with_client!(self, service, tools, client => {
                 let token = self.token(service, &client).await?;
-                if is_patient {
-                    return client.look(&token, place, String::new()).await;
-                }
-                match client.look_once(&token, place).await {
-                    Look::Out(done) => Ok(done),
-                    Look::Not(not_out) => Err(not_out.into()),
-                    Look::Open(told) => Err(Failure::unknown(told)),
-                }
+                Ok(client.look_once(&token, place).await)
             })
         };
-        cleaned(look.await, &secrets)
+        let result = match look.await.unwrap_or_else(|trouble: Trouble| trouble.into()) {
+            Look::Out(done) => Ok(done),
+            Look::Not(not_out) => Err(not_out.into()),
+            Look::Open(_) => return Some(Said::Open),
+            Look::Silent(told) => {
+                let told = secrets.clean(&told);
+                tracing::warn!(service = service.key(), told, "no answer about a video");
+                return Some(Said::Silent);
+            }
+        };
+        Some(Said::Sure(cleaned(result, &secrets)))
     }
 
     async fn token(&self, service: Service, client: &impl Publish) -> Result<String, Trouble> {
@@ -402,7 +426,8 @@ impl Services {
         let mut refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
         match &token {
             Err(trouble) if matches!(trouble.why, Why::TooMuch | Why::TooLittle) => {
-                refused.insert(service, (self.accounts.written(service), trouble.why));
+                // Of the login that was asked about: another one may lie there by now.
+                refused.insert(service, (Some(client.written()), trouble.why));
             }
             // An answer that says nothing about the permissions changes nothing.
             Err(_) => {}

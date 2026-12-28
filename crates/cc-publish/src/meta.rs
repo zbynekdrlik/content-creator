@@ -1,6 +1,7 @@
 //! What Instagram and Facebook have in common, the Graph API.
 
 use std::collections::BTreeSet;
+use std::time::SystemTime;
 
 use reqwest::RequestBuilder;
 use serde_json::Value;
@@ -31,14 +32,15 @@ pub fn is_not_ready(answer: &Answer) -> bool {
 pub struct Graph<'a> {
     pub tools: Tools<'a>,
     pub account: Meta,
+    pub written: SystemTime,
 }
 
 impl<'a> Graph<'a> {
-    pub fn new(tools: Tools<'a>, account: Meta) -> Self {
+    pub fn new(tools: Tools<'a>, account: Meta, written: SystemTime) -> Self {
         for secret in [&account.access_token, &account.app_secret] {
             tools.secrets.add(secret);
         }
-        Self { tools, account }
+        Self { tools, account, written }
     }
 
     /// Only a good answer. The token goes into the header, as in the example of

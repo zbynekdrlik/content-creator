@@ -31,6 +31,8 @@ pub enum Refusal {
     /// The service may still be working on it.
     TooEarly,
     NothingToConfirm,
+    /// This is about an older press than the last one.
+    OldAttempt,
 }
 
 impl State {

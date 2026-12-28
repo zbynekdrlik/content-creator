@@ -2,7 +2,7 @@
 //! <https://developers.facebook.com/docs/instagram-platform/content-publishing/resumable-uploads/>,
 //! read on 28.12.2026. Nobody sees anything before the call of `media_publish`.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use cc_core::Text;
 
@@ -51,7 +51,7 @@ impl Instagram<'_> {
                 Ok(status) => match read(&status) {
                     Look::Out(done) => return Ready::Said(Ok(done)),
                     Look::Not(not_out) => return Ready::Said(Err(not_out)),
-                    Look::Open(told) => Trouble::new(Why::Unreachable, told),
+                    Look::Open(told) | Look::Silent(told) => Trouble::new(Why::Unreachable, told),
                 },
                 Err(trouble) if trouble.why == Why::Unreachable => trouble,
                 Err(trouble) => return Ready::No(trouble),
@@ -99,6 +99,10 @@ impl Publish for Instagram<'_> {
 
     fn tools(&self) -> Tools<'_> {
         self.0.tools
+    }
+
+    fn written(&self) -> SystemTime {
+        self.0.written
     }
 
     async fn token(&self) -> Result<String, Trouble> {
@@ -167,7 +171,7 @@ impl Publish for Instagram<'_> {
     async fn look_once(&self, token: &str, container: &str) -> Look {
         match self.state(token, container).await {
             Ok(status) => read(&status),
-            Err(trouble) => Look::Open(trouble.answer),
+            Err(trouble) => trouble.into(),
         }
     }
 }

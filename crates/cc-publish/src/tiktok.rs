@@ -4,7 +4,8 @@
 //! - <https://developers.tiktok.com/doc/content-posting-api-reference-send-video-file>
 //! - <https://developers.tiktok.com/doc/content-posting-api-reference-get-video-status>
 
-use std::time::Duration;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, SystemTime};
 
 use cc_core::{Service, Text};
 use reqwest::header::{CONTENT_RANGE, CONTENT_TYPE};
@@ -21,6 +22,8 @@ pub struct Tiktok<'a> {
     tools: Tools<'a>,
     accounts: &'a Accounts,
     account: accounts::Tiktok,
+    /// When the login was written, by somebody or by us.
+    written: Mutex<SystemTime>,
 }
 
 /// "Each chunk must be at least 5 MB and no larger than 64 MB", and the bytes that are left over
@@ -47,11 +50,16 @@ fn good(answer: Answer) -> Result<Answer, Trouble> {
 }
 
 impl<'a> Tiktok<'a> {
-    pub fn new(tools: Tools<'a>, accounts: &'a Accounts, account: accounts::Tiktok) -> Self {
+    pub fn new(
+        tools: Tools<'a>,
+        accounts: &'a Accounts,
+        account: accounts::Tiktok,
+        written: SystemTime,
+    ) -> Self {
         for secret in [&account.client_secret, &account.refresh_token] {
             tools.secrets.add(secret);
         }
-        Self { tools, accounts, account }
+        Self { tools, accounts, account, written: Mutex::new(written) }
     }
 
     async fn ask(&self, token: &str, path: &str, body: &Value) -> Result<Answer, Trouble> {
@@ -98,6 +106,10 @@ impl Publish for Tiktok<'_> {
         self.tools
     }
 
+    fn written(&self) -> SystemTime {
+        *self.written.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Every use gives a new login and ends the old one, so the new one is written down first. The
     /// answer has the permissions too, `scope`, "a comma-separated list of the scopes the user
     /// authorized": <https://developers.tiktok.com/docs/en/oauth-refresh-a-user-access-token>
@@ -126,9 +138,14 @@ impl Publish for Tiktok<'_> {
             client_secret: self.account.client_secret.clone(),
             refresh_token: refresh.into(),
         };
-        if let Err(error) = self.accounts.keep(Service::Tiktok, &new) {
-            tracing::error!(%error, "the new login of TikTok is lost, the account has to be connected again");
-            return Err(Trouble::new(Why::Login, format!("the new login was not kept: {error}")));
+        let written = self.written();
+        match self.accounts.renew(Service::Tiktok, written, &new) {
+            Ok(now) => *self.written.lock().unwrap_or_else(PoisonError::into_inner) = now,
+            Err(error) => {
+                tracing::error!(%error, "the new login of TikTok is not kept");
+                let answer = format!("the new login was not kept: {error}");
+                return Err(Trouble::new(Why::Login, answer));
+            }
         }
         permissions::TIKTOK.check(&listed(told["scope"].as_str().unwrap_or_default()))?;
         Ok(access.into())
@@ -185,7 +202,7 @@ impl Publish for Tiktok<'_> {
         let about = json!({ "publish_id": id });
         let status = match self.ask(token, "/v2/post/publish/status/fetch/", &about).await {
             Ok(status) => status,
-            Err(trouble) => return Look::Open(trouble.answer),
+            Err(trouble) => return trouble.into(),
         };
         let done = |note| Look::Out(Done { link: None, note, answer: status.told() });
         match status.json()["data"]["status"].as_str() {
