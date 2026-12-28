@@ -7,6 +7,8 @@ export { expect };
 
 const fake = process.env.E2E_FAKE!;
 export const withoutAccounts = process.env.E2E_WITHOUT_ACCOUNTS!;
+/** Here YouTube can be connected. */
+export const toConnect = process.env.E2E_CONNECT!;
 let number = 0;
 
 export const SERVICES = ['instagram', 'facebook', 'youtube', 'tiktok'] as const;
@@ -83,7 +85,7 @@ export class Clip {
     );
   }
 
-  async behave(service: Service, mode: string): Promise<void> {
+  async behave(service: Service | 'google', mode: string): Promise<void> {
     const answer = await this.page.request.post(`${fake}/fake/${service}/${mode}`);
     expect(answer.ok()).toBe(true);
   }
@@ -118,7 +120,7 @@ export const test = base.extend<{ clip: Clip; said: string[]; allow: (line: RegE
   },
   clip: async ({ page }, use) => {
     const clip = new Clip(page);
-    for (const service of SERVICES) await clip.behave(service, 'good');
+    for (const service of [...SERVICES, 'google'] as const) await clip.behave(service, 'good');
     await use(clip);
   },
 });

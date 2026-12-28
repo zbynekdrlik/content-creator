@@ -1,9 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use cc_core::api::{self, Connection};
+use cc_core::api::{self, Connection, Visibility};
 use cc_core::{Service, State, Text, account_name, counts, problems};
+use gloo_timers::future::TimeoutFuture;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use wasm_bindgen_futures::JsFuture;
@@ -20,12 +21,20 @@ struct Draft {
 type Drafts = HashMap<(String, Service), Draft>;
 
 /// What was written and not saved when somebody went to another clip. It is there when they return.
-#[derive(Clone, Default)]
-pub struct Unsaved(Arc<Mutex<Drafts>>);
+#[derive(Clone)]
+pub struct Unsaved {
+    drafts: Arc<Mutex<Drafts>>,
+    /// All that would be lost with the page, also what is being written at this moment.
+    all: RwSignal<HashSet<(String, Service)>>,
+}
 
 impl Unsaved {
+    pub fn new() -> Self {
+        Self { drafts: Arc::default(), all: RwSignal::new(HashSet::new()) }
+    }
+
     fn with<T>(&self, use_it: impl FnOnce(&mut Drafts) -> T) -> T {
-        use_it(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
+        use_it(&mut self.drafts.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }
 
@@ -44,11 +53,24 @@ pub fn Card(
 ) -> impl IntoView {
     let told = expect_context::<Told>();
     let unsaved = expect_context::<Unsaved>();
-    let key = (slug.clone(), service);
+    let (key, all_unsaved) = ((slug.clone(), service), unsaved.all);
     let slug = StoredValue::new(slug);
 
     let draft = RwSignal::new(unsaved.with(|all| all.remove(&key)).unwrap_or_default());
     let is_changed = Memo::new(move |_| draft.with(|draft| draft.seen != draft.now));
+    let written = key.clone();
+    Effect::new(move |_| {
+        let is_changed = is_changed.get();
+        if all_unsaved.with_untracked(|all| all.contains(&written)) != is_changed {
+            all_unsaved.update(|all| {
+                if is_changed {
+                    all.insert(written.clone())
+                } else {
+                    all.remove(&written)
+                };
+            });
+        }
+    });
     // A new text of the server is shown, unless the person is writing.
     Effect::new(move |_| {
         let Some(text) = post.with(|post| post.as_ref().map(|post| post.text.clone())) else {
@@ -70,6 +92,9 @@ pub fn Card(
     });
     let is_ready = Memo::new(move |_| connection.get() == Connection::Ready);
     let by_hand = Memo::new(move |_| connection.get() == Connection::ByHand);
+    let can_connect = Memo::new(move |_| post.with(|p| p.as_ref().is_some_and(|p| p.can_connect)));
+    let visibility =
+        Memo::new(move |_| post.with(|p| p.as_ref().map(|p| p.visibility).unwrap_or_default()));
     let is_said = Memo::new(move |_| post.with(|p| p.as_ref().is_some_and(|p| p.by_hand)));
     let attempt = Memo::new(move |_| post.with(|p| p.as_ref().map_or(0, |p| p.attempt)));
     let is_silent = Memo::new(move |_| post.with(|p| p.as_ref().is_some_and(|p| p.is_silent)));
@@ -285,6 +310,9 @@ pub fn Card(
             </Show>
             <Show when=move || is_said.get()>
                 <p class="quiet">"Že je video zverejnené, potvrdil človek, nie služba."</p>
+                <Show when=move || visibility.get() != Visibility::Public>
+                    <p>{words::MAYBE_NOT_PUBLIC}</p>
+                </Show>
                 <button type="button" class="ws-key" disabled=is_busy on:click=take_back>
                     "To bol omyl"
                 </button>
@@ -303,6 +331,15 @@ pub fn Card(
             <ByHand slug=slug.get_value() service draft watched trouble />
             <Show when=move || is_open.get()>
                 <How service connection post />
+            </Show>
+            <Show when=move || can_connect.get()>
+                <Connect slug=slug.get_value() post is_ready all_unsaved />
+            </Show>
+            <Show when=move || is_open.get()>
+                {move || {
+                    let words = words::before(visibility.get()).filter(|_| is_ready.get());
+                    words.map(|words| view! { <p>{words}</p> })
+                }}
                 <Show when=move || is_changed.get()>
                     <p class="quiet">
                         "Zmeny nie sú uložené."
@@ -367,6 +404,74 @@ fn Outcome(service: Service, post: Memo<Option<api::Post>>, state: Memo<State>) 
         Some(view! { {post.note.map(|note| view! { <p>{note}</p> })} {link} {answer} })
     };
     view! { <div class="result" role="status">{meaning}{about}</div> }
+}
+
+/// The way to Google's page, where a person lets us upload.
+#[component]
+fn Connect(
+    slug: String,
+    post: Memo<Option<api::Post>>,
+    /// A login is there, and nothing but its end is wrong with it.
+    is_ready: Memo<bool>,
+    all_unsaved: RwSignal<HashSet<(String, Service)>>,
+) -> impl IntoView {
+    let told = expect_context::<Told>();
+    let slug = StoredValue::new(slug);
+    let is_busy = RwSignal::new(false);
+    let trouble = RwSignal::new(None::<String>);
+    let is_unsaved = Memo::new(move |_| all_unsaved.with(|all| !all.is_empty()));
+    let connect = move |_| {
+        if is_busy.get_untracked() {
+            return;
+        }
+        is_busy.set(true);
+        trouble.set(None);
+        spawn_local(async move {
+            let answer = server::connect(&slug.get_value()).await;
+            // Something may have been written meanwhile.
+            let is_unsaved = is_unsaved.try_get_untracked().unwrap_or(true);
+            match answer {
+                Ok(address) if !is_unsaved => {
+                    if window().location().assign(&address).is_ok() {
+                        // For whoever comes back with the browser's own key and finds this page as
+                        // it was.
+                        TimeoutFuture::new(10_000).await;
+                    }
+                }
+                Ok(_) => {}
+                Err(words) => {
+                    trouble.try_set(Some(words));
+                    // The account may be connected by now.
+                    told.load().await;
+                }
+            }
+            is_busy.try_set(false);
+        });
+    };
+    let about = move || {
+        let address = post.with(|post| post.as_ref()?.account.clone());
+        words::connect(address.as_deref().map(account_name))
+    };
+    view! {
+        <Show when=move || is_ready.get()>
+            <p class="problem">{words::OVER}</p>
+        </Show>
+        <p>{about}</p>
+        <Show when=move || is_unsaved.get()>
+            <p class="quiet">{words::SAVE_FIRST}</p>
+        </Show>
+        <div class="keys">
+            <button
+                type="button"
+                class="ws-key main"
+                disabled=move || is_busy.get() || is_unsaved.get()
+                on:click=connect
+            >
+                "Pripojiť YouTube"
+            </button>
+        </div>
+        {move || trouble.get().map(|words| view! { <p class="problem" role="alert">{words}</p> })}
+    }
 }
 
 /// How the clip gets to the service, where it is not just the press.

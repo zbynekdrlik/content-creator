@@ -7,8 +7,9 @@ mod notes;
 mod server;
 mod words;
 
-use cc_core::api;
+use cc_core::api::{self, Returned};
 use leptos::prelude::*;
+use leptos::wasm_bindgen::JsValue;
 
 /// What the server told last, for every part of the page.
 #[derive(Clone, Copy)]
@@ -46,11 +47,23 @@ fn slug_in_address() -> Option<String> {
     hash.strip_prefix("#/").filter(|slug| !slug.is_empty()).map(Into::into)
 }
 
+/// What came of connecting YouTube, when the server has just led the person back with it. It is told
+/// once: the address is without it afterwards.
+fn returned() -> Option<Returned> {
+    let location = window().location();
+    let search = location.search().ok().filter(|search| !search.is_empty())?;
+    let clean = format!("/{}", location.hash().unwrap_or_default());
+    if let Ok(history) = window().history() {
+        let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&clean));
+    }
+    Returned::from_key(search.strip_prefix("?youtube=")?)
+}
+
 #[component]
 fn Page() -> impl IntoView {
     let told = Told { clips: RwSignal::new(None), trouble: RwSignal::new(None) };
     provide_context(told);
-    provide_context(card::Unsaved::default());
+    provide_context(card::Unsaved::new());
     leptos::task::spawn_local(server::follow(move || told.load()));
 
     let version = RwSignal::new(String::new());
@@ -60,9 +73,11 @@ fn Page() -> impl IntoView {
         }
     });
 
+    let came = RwSignal::new(returned());
     let address = RwSignal::new(slug_in_address());
     let _ = window_event_listener(leptos::ev::hashchange, move |_| {
         address.set(slug_in_address());
+        came.set(None);
         window().scroll_to_with_x_and_y(0.0, 0.0);
     });
     let who = move || told.clips.with(|clips| clips.as_ref().map(|clips| clips.who.clone()));
@@ -70,9 +85,17 @@ fn Page() -> impl IntoView {
         told.trouble.get().map(|words| view! { <p class="trouble" role="alert">{words}</p> })
     };
 
+    let came = move || {
+        came.get().map(|came| {
+            let class = if came.is_good() { "came good" } else { "came" };
+            view! { <p class=class role="status">{came.words()}</p> }
+        })
+    };
+
     view! {
         {trouble}
         <main>
+            {came}
             {move || match address.get() {
                 Some(slug) => view! { <clip::ClipPage slug /> }.into_any(),
                 None => view! { <list::List /> }.into_any(),
