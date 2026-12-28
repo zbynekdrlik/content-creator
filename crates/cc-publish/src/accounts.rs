@@ -93,6 +93,10 @@ impl Accounts {
         }
     }
 
+    pub fn folder(&self) -> Option<&Path> {
+        self.0.as_deref()
+    }
+
     /// When the login was written; another one has another time.
     pub fn written(&self, service: Service) -> Option<SystemTime> {
         std::fs::metadata(self.0.as_ref()?.join(name(service))).ok()?.modified().ok()

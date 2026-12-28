@@ -24,6 +24,12 @@ const APART: Duration = Duration::from_secs(60);
 /// How often it goes on after a break.
 const TRIES: u32 = 6;
 
+/// The login is over, or the application that it belongs to:
+/// <https://developers.google.com/identity/protocols/oauth2/web-server#error-codes-refreshing>.
+/// Anything else, such as too many questions, may be good again later.
+const OVER: [&str; 4] =
+    ["invalid_grant", "invalid_client", "deleted_client", "unauthorized_client"];
+
 pub struct Youtube<'a> {
     tools: Tools<'a>,
     account: Google,
@@ -179,7 +185,10 @@ impl Publish for Youtube<'_> {
         }
         let told = answer.json();
         let token = told["access_token"].as_str().filter(|_| answer.is_good());
-        let token = token.ok_or_else(|| Trouble::new(Why::Login, answer.told()))?;
+        let token = token.ok_or_else(|| Trouble {
+            is_over: OVER.iter().any(|over| told["error"] == *over),
+            ..Trouble::new(Why::Login, answer.told())
+        })?;
         self.tools.secrets.add(token);
         check(self.tools, token).await?;
         Ok(token.into())

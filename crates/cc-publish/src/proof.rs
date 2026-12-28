@@ -62,11 +62,13 @@ pub struct Trouble {
     pub why: Why,
     /// What the service answered, or what the network said.
     pub answer: String,
+    /// The service has said that this very login does not count, and never will again.
+    pub(crate) is_over: bool,
 }
 
 impl Trouble {
     pub(crate) fn new(why: Why, answer: impl Into<String>) -> Self {
-        Self { why, answer: answer.into() }
+        Self { why, answer: answer.into(), is_over: false }
     }
 
     pub(crate) fn cleaned(self, secrets: &Secrets) -> Self {

@@ -3,18 +3,19 @@ use std::path::Path as FilePath;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use axum::extract::rejection::QueryRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, Request, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{Next, from_fn_with_state};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post, put};
 use axum::{Extension, Json, Router};
-use cc_core::api::Connection;
+use cc_core::api::{Connection, Returned};
 use cc_core::{
     NoteState, Service, State as PostState, Text, answer_problem, api, problems, sent_problem,
 };
-use cc_publish::{Done, Failure, Said, Services, Video, Videos};
+use cc_publish::{Done, Failure, NotConnected, Said, Services, Video, Videos, Why};
 use serde::Deserialize;
 use tokio::sync::broadcast;
 use tower_http::services::{ServeDir, ServeFile};
@@ -22,6 +23,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::asks::{Asking, Asks, Stage};
 use crate::clips::Found;
+use crate::connect::{Back, Tries};
 use crate::store::{Attempt, Looked, Of};
 use crate::{Audit, Clips, Door, Store};
 
@@ -36,6 +38,9 @@ const BUSY: Duration = Duration::from_secs(1);
 /// So long a question for a new note is held before it has to be asked again.
 const HOLD: Duration = Duration::from_secs(25);
 
+/// Where Google sends the person back to. This address is also written at Google.
+const BACK: &str = "/api/connect/youtube/back";
+
 struct Inner {
     door: Door,
     clips: Clips,
@@ -43,6 +48,9 @@ struct Inner {
     services: Services,
     videos: Videos,
     addresses: BTreeMap<Service, String>,
+    /// The public address of the page. Without it no account is connected here.
+    address: Option<String>,
+    tries: Tries,
     look_after: Duration,
     asks: Asks,
     /// The slug of a clip that has changed.
@@ -82,6 +90,7 @@ impl IntoResponse for Refused {
             | api::Error::VideoChanged
             | api::Error::Busy
             | api::Error::Silent
+            | api::Error::AlreadyConnected
             | api::Error::NotConnected => StatusCode::CONFLICT,
             api::Error::Text(_) => StatusCode::UNPROCESSABLE_ENTITY,
             api::Error::Server => StatusCode::INTERNAL_SERVER_ERROR,
@@ -100,6 +109,7 @@ impl App {
         store: Store,
         services: Services,
         addresses: BTreeMap<Service, String>,
+        address: Option<String>,
         look_after: Duration,
     ) -> Self {
         let inner = Inner {
@@ -109,6 +119,8 @@ impl App {
             services,
             videos: Videos::default(),
             addresses,
+            address,
+            tries: Tries::default(),
             look_after,
             asks: Asks::default(),
             changed: broadcast::Sender::new(64),
@@ -247,6 +259,8 @@ impl App {
             .route("/api/clips/{slug}/{service}/looked", post(looked))
             .route("/api/clips/{slug}/{service}/take-back", post(take_back))
             .route("/api/changes", get(changes))
+            .route("/api/connect/youtube", post(connect))
+            .route(BACK, get(come_back))
             .fallback_service(ServeDir::new(page))
             .layer(from_fn_with_state(self.clone(), guard))
             // Below the guard's layer: this one is for everybody, and says nothing but the version.
@@ -323,6 +337,8 @@ impl App {
         Ok(api::Post {
             service: of.service,
             connection: self.0.services.connection(of.service),
+            can_connect: self.0.address.is_some() && self.0.services.can_connect(of.service),
+            visibility: self.0.services.visibility(of.service),
             account: self.0.addresses.get(&of.service).cloned(),
             wait: row.wait(self.0.look_after),
             attempt: row.attempt,
@@ -332,7 +348,7 @@ impl App {
             text: row.text,
             link: row.link,
             by_hand: row.by_hand,
-            note: row.note,
+            note: row.note.filter(|note| !self.0.services.is_mended(of.service, note)),
             answer: row.answer,
         })
     }
@@ -413,12 +429,25 @@ fn is_from_here(headers: &HeaderMap) -> bool {
     matches!((origin, host), (Some((_, origin)), Some(host)) if origin.eq_ignore_ascii_case(host))
 }
 
+/// Leads the browser on from an address with a code in it, which so stays neither in its history
+/// nor in what it tells the next page.
+fn lead_on(to: &str) -> Response {
+    let quiet = [(header::REFERRER_POLICY, "no-referrer"), (header::CACHE_CONTROL, "no-store")];
+    (quiet, Redirect::to(to)).into_response()
+}
+
 async fn guard(State(app): State<App>, mut request: Request, next: Next) -> Response {
-    if !is_from_here(request.headers()) {
+    // There a person comes from Google, and the state of the try says that it is right.
+    let is_back = request.method() == Method::GET && request.uri().path() == BACK;
+    if !is_back && !is_from_here(request.headers()) {
         tracing::warn!("a request from the page of somebody else");
         return Refused(api::Error::Login).into_response();
     }
     let Some(name) = app.0.door.who(request.headers()).await else {
+        if is_back {
+            // The page refuses them too.
+            return lead_on("/");
+        }
         return Refused(api::Error::Login).into_response();
     };
     request.extensions_mut().insert(Who(name));
@@ -594,6 +623,84 @@ async fn press(
     let attempt = Attempt { clip: slug, service, number: row.attempt };
     tokio::spawn(app.clone().publish(attempt, video, row.text));
     app.answer(found).await
+}
+
+/// Begins a try to connect YouTube and says where the person has to say yes.
+async fn connect(
+    State(app): State<App>,
+    Extension(Who(who)): Extension<Who>,
+    Json(api::Connect { clip }): Json<api::Connect>,
+) -> Answer<api::Consent> {
+    let Some(address) = &app.0.address else { return Err(api::Error::NotConnected.into()) };
+    let login = app.0.services.begin_connect(format!("{address}{BACK}")).await;
+    let login = login.map_err(|error| match error {
+        NotConnected::Already => api::Error::AlreadyConnected,
+        error => {
+            tracing::error!(?error, "YouTube cannot be connected");
+            api::Error::NotConnected
+        }
+    })?;
+    let address = login.address().map_err(|error| {
+        tracing::error!(error, "no address of Google");
+        api::Error::Server
+    })?;
+    let clip = app.0.clips.find(&clip).map(|found| found.slug);
+    app.0.tries.begin(&who, login, clip);
+    tracing::info!(who, "a try to connect YouTube has begun");
+    Ok(Json(api::Consent { address }))
+}
+
+/// Here Google sends the person back. Whatever came of it, they are led on to the page, which says
+/// it.
+async fn come_back(
+    State(app): State<App>,
+    Extension(Who(who)): Extension<Who>,
+    back: Result<Query<Back>, QueryRejection>,
+) -> Response {
+    let back = back.map(|Query(back)| back).unwrap_or_default();
+    let Some(one) = app.0.tries.take(&who, &back.state) else {
+        tracing::warn!(who, "an answer of Google that belongs to no try of this person");
+        return lead_on(&page_after(Returned::NoTry, ""));
+    };
+    let clip = one.clip.unwrap_or_default();
+    // In a task of its own: a code counts once, so it goes on when the browser is gone.
+    let finish = tokio::spawn(async move {
+        let state = back.state.clone();
+        let result = match back.code() {
+            Ok(code) => app.0.services.connect(&one.login, &state, &code).await,
+            Err(error) => {
+                tracing::warn!(who, error, "Google has not let YouTube be connected");
+                let is_no = error == "access_denied";
+                return if is_no { Returned::Denied } else { Returned::Failed };
+            }
+        };
+        match result {
+            Ok(()) => tracing::info!(who, "YouTube is connected"),
+            Err(ref error) => tracing::warn!(who, ?error, "YouTube is not connected"),
+        }
+        // The open pages show it, whichever clip they are at.
+        app.tell("");
+        match result {
+            Ok(()) => Returned::Connected,
+            Err(NotConnected::Already) => Returned::Already,
+            Err(NotConnected::File(_)) => Returned::NotKept,
+            Err(NotConnected::Login(trouble)) => match trouble.why {
+                Why::TooMuch => Returned::TooMuch,
+                Why::TooLittle => Returned::TooLittle,
+                _ => Returned::Failed,
+            },
+        }
+    });
+    let returned = finish.await.unwrap_or_else(|error| {
+        tracing::error!(%error, "connecting YouTube");
+        Returned::Failed
+    });
+    lead_on(&page_after(returned, &clip))
+}
+
+/// The page at a clip, or at the list without one.
+fn page_after(returned: Returned, clip: &str) -> String {
+    format!("/?youtube={}#/{clip}", returned.key())
 }
 
 async fn looked(
