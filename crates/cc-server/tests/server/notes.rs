@@ -136,6 +136,72 @@ async fn a_note_without_words_or_without_a_clip_is_refused() {
 }
 
 #[tokio::test]
+async fn a_note_that_no_page_of_ours_sends_is_refused() {
+    let rig = Rig::new().await;
+    let at = format!("/api/clips/{CLIP}/notes");
+    for (what, bad) in [
+        ("fingerprint", json!("f".repeat(1_500_000))),
+        ("fingerprint", json!("not hexadecimal")),
+        ("seconds", json!(u32::MAX)),
+        ("key", json!("short")),
+        ("key", json!("k".repeat(65))),
+    ] {
+        let mut sent = note("key-0001", "a");
+        sent[what] = bad;
+        let (status, _) = rig.ask(Method::POST, &at, &sent).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{what}");
+    }
+}
+
+#[tokio::test]
+async fn an_open_note_stays_on_the_page_without_the_folder_of_its_clip() {
+    let server = Server::new().await;
+    server.send("key-0001", "Menšie titulky").await;
+    std::fs::rename(server.folder.path().join("clips").join(CLIP), server.folder.path().join("x"))
+        .unwrap();
+    let ask = async |path: String| {
+        let answer = Client::new().get(format!("{}{path}", server.base)).send().await.unwrap();
+        assert_eq!(answer.status(), StatusCode::OK, "{path}");
+        answer.json::<Value>().await.unwrap()
+    };
+    lines(&notes(&server.data(), &["take", "1"]).await);
+    let all = ask("/api/clips".into()).await;
+    assert_eq!(all["clips"][0]["is_gone"], true);
+    assert_eq!(all["clips"][0]["notes"][0]["state"], "taken");
+    let one = ask(format!("/api/clips/{CLIP}")).await;
+    assert_eq!(one["notes"][0]["text"], "Menšie titulky");
+}
+
+#[tokio::test]
+async fn a_note_is_one_line_of_plain_letters() {
+    let server = Server::new().await;
+    let text = "a\u{2028}b\u{85}c\u{9b}d\u{202e}e\u{7f}f\ng 🚗 ž";
+    server.send("key-0001", text).await;
+    let told = notes(&server.data(), &["list"]).await;
+    assert!(told.stdout.iter().all(|byte| (b' '..0x7f).contains(byte) || *byte == b'\n'));
+    assert_eq!(told.stdout.iter().filter(|byte| **byte == b'\n').count(), 1);
+    assert_eq!(lines(&told)[0].text, text);
+}
+
+#[tokio::test]
+async fn the_page_runs_also_where_no_socket_can_be() {
+    let folder = tempfile::tempdir().unwrap();
+    let deep = folder.path().join("d".repeat(120));
+    std::fs::create_dir(&deep).unwrap();
+    put_clip(&deep, CLIP);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let _child = start(&deep, port);
+    let at = format!("http://127.0.0.1:{port}/api/status");
+    for _ in 0..100 {
+        if Client::new().get(&at).send().await.is_ok() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the server does not start");
+}
+
+#[tokio::test]
 async fn what_the_command_may_do_the_page_may_not() {
     let rig = Rig::new().await;
     rig.ask(Method::POST, &format!("/api/clips/{CLIP}/notes"), &note("key-0001", "a")).await;

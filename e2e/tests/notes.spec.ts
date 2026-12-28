@@ -147,6 +147,44 @@ test('when only the answer got lost, the page finds the note and empties the box
   await expect(notes.getByLabel('Čo treba zmeniť?')).toHaveValue('');
 });
 
+test('a note that has arrived is not called lost when the answer fails later', async ({ page, clip, allow }) => {
+  const { notes } = await clip.open();
+  allow(/ERR_FAILED/);
+  let fail = () => {};
+  const failed = new Promise<void>((over) => (fail = over));
+  await page.route('**/notes', async (route) => {
+    await route.fetch();
+    await failed;
+    await route.abort();
+  });
+  await notes.getByLabel('Čo treba zmeniť?').fill('Prišla');
+  await notes.getByRole('button', { name: 'Poslať pripomienku' }).click();
+  await expect(notes.getByRole('listitem')).toHaveCount(1);
+  await expect(notes.getByLabel('Čo treba zmeniť?')).toHaveValue('');
+  fail();
+  await expect(notes.getByRole('button', { name: 'Poslať pripomienku' })).toBeVisible();
+  await expect(notes.getByRole('alert')).toHaveCount(0);
+});
+
+test('a late answer does not put an older state back', async ({ page, clip }) => {
+  const { notes } = await clip.open();
+  let go = () => {};
+  const late = new Promise<void>((over) => (go = over));
+  await page.route('**/notes', async (route) => {
+    const response = await route.fetch();
+    await late;
+    await route.fulfill({ response });
+  });
+  await notes.getByLabel('Čo treba zmeniť?').fill('Rýchlo');
+  await notes.getByRole('button', { name: 'Poslať pripomienku' }).click();
+  await expect(notes.getByText('Odoslané')).toBeVisible();
+  clip.take();
+  await expect(notes.getByText('Pracuje sa na tom')).toBeVisible();
+  go();
+  await expect(notes.getByRole('button', { name: 'Poslať pripomienku' })).toBeVisible();
+  await expect(notes.getByText('Pracuje sa na tom')).toBeVisible();
+});
+
 test('while a note is open, publishing asks once more', async ({ page, clip }) => {
   await clip.open();
   await clip.note('Ešte nie');
