@@ -38,6 +38,8 @@ pub enum Mode {
     LostButTold,
     /// The login may do more than publish.
     TooMuch,
+    /// The same, and it takes a second to say so.
+    SlowTooMuch,
     /// Instagram stumbles once at each step and goes on.
     Stutter,
     /// Instagram puts the video out, says that it was not ready, and tells the truth a little later.
@@ -59,7 +61,8 @@ pub enum Mode {
 }
 
 impl Mode {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
+        Self::SlowTooMuch,
         Self::NotReadyButOut,
         Self::NoScopes,
         Self::Good,
@@ -78,6 +81,10 @@ impl Mode {
         Self::WholeAndLost,
     ];
 
+    const fn is_too_much(self) -> bool {
+        matches!(self, Self::TooMuch | Self::SlowTooMuch)
+    }
+
     fn from_key(key: &str) -> Option<Self> {
         Some(match key {
             "good" => Self::Good,
@@ -90,6 +97,7 @@ impl Mode {
             "not-ready-but-out" => Self::NotReadyButOut,
             "no-scopes" => Self::NoScopes,
             "too-much" => Self::TooMuch,
+            "slow-too-much" => Self::SlowTooMuch,
             "stutter" => Self::Stutter,
             "partly" => Self::Partly,
             "error-but-out" => Self::ErrorButOut,
@@ -241,7 +249,7 @@ impl Fake {
 
     async fn mode(&self, service: &str) -> Mode {
         let mode = self.inner().modes.get(service).copied().unwrap_or_default();
-        if mode == Mode::Slow {
+        if matches!(mode, Mode::Slow | Mode::SlowTooMuch) {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
         mode
@@ -391,7 +399,7 @@ async fn google_told(State(fake): State<Fake>, Form(form): Fields) -> Response {
         return Json(json!({ "expires_in": "3568" })).into_response();
     }
     let more = " https://www.googleapis.com/auth/youtube.force-ssl";
-    let more = if fake.mode("youtube").await == Mode::TooMuch { more } else { "" };
+    let more = if fake.mode("youtube").await.is_too_much() { more } else { "" };
     Json(json!({ "scope": format!("{YOUTUBE_UPLOAD}{more}"), "expires_in": "3568" }))
         .into_response()
 }
@@ -415,7 +423,7 @@ async fn meta_told(
         ("instagram", vec!["instagram_basic", "instagram_content_publish", "public_profile"])
     };
     let mode = fake.mode(service).await;
-    if mode == Mode::TooMuch {
+    if mode.is_too_much() {
         scopes.push("instagram_manage_contents");
     }
     let is_valid = mode != Mode::LoggedOut;
@@ -742,7 +750,7 @@ async fn tiktok_login(State(fake): State<Fake>, Form(form): Fields) -> Response 
     }
     inner.logins += 1;
     let refresh = login(inner.logins);
-    let more = if mode == Mode::TooMuch { ",video.publish" } else { "" };
+    let more = if mode.is_too_much() { ",video.publish" } else { "" };
     let scope = format!("user.info.basic,video.upload{more}");
     if mode == Mode::NoScopes {
         return Json(json!({ "access_token": TOKEN, "refresh_token": refresh })).into_response();
