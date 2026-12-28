@@ -1,10 +1,14 @@
 //! The clients against `cc-fake`. `Settings::all_at` leaves no address of a real service.
 
+use std::collections::BTreeSet;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
+use std::sync::Mutex;
 
+use cc_core::api::Connection;
 use cc_core::{Service, Text};
 use cc_fake::{Fake, Mode};
-use cc_publish::{Done, Failure, Note, Services, Settings, Why};
+use cc_publish::{Done, Failure, GoogleLogin, Note, Services, Settings, Videos, Why};
 use tempfile::TempDir;
 
 struct Rig {
@@ -13,10 +17,13 @@ struct Rig {
     folder: TempDir,
     video: PathBuf,
     bytes: Vec<u8>,
+    settings: Settings,
+    /// What was written down before the video went out.
+    place: Mutex<Option<String>>,
 }
 
 impl Rig {
-    async fn of_size(size: usize) -> Self {
+    async fn of(bytes: Vec<u8>) -> Self {
         let fake = Fake::default();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -24,12 +31,15 @@ impl Rig {
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let folder = tempfile::tempdir().unwrap();
         cc_fake::connect(folder.path()).unwrap();
-        // Bytes that show when a part is missing, comes twice, or is in another place.
-        let bytes: Vec<u8> = (0..size).map(|n| (n % 251) as u8).collect();
         let video = folder.path().join("clip.mp4");
         std::fs::write(&video, &bytes).unwrap();
-        let services = Services::new(Some(folder.path().into()), Settings::all_at(&base)).unwrap();
-        Self { fake, services, folder, video, bytes }
+        let settings = Settings { is_facebook_on: true, ..Settings::all_at(&base) };
+        let services = Services::new(Some(folder.path().into()), settings.clone()).unwrap();
+        Self { fake, services, folder, video, bytes, settings, place: Mutex::default() }
+    }
+
+    async fn of_size(size: usize) -> Self {
+        Self::of(cc_fake::video(60, size)).await
     }
 
     async fn new() -> Self {
@@ -38,7 +48,16 @@ impl Rig {
 
     async fn press(&self, service: Service) -> Result<Done, Failure> {
         let text = Text { title: "Názov 🚗".into(), text: "Popis & #viera\nriadok".into() };
-        self.services.publish(service, &self.video, &text).await
+        let video = Videos::default().open(&self.video).unwrap();
+        let keep = |place: &str| {
+            *self.place.lock().unwrap() = Some(place.into());
+            Ok(())
+        };
+        self.services.publish(service, &video, &text, &keep).await
+    }
+
+    fn place(&self) -> String {
+        self.place.lock().unwrap().clone().expect("nothing was written down")
     }
 
     /// What came is what was sent, and once.
@@ -172,10 +191,13 @@ async fn a_service_that_is_not_there_gets_nothing() {
     let rig = Rig::new().await;
     // A port that was free a moment ago.
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let nowhere = Settings::all_at(&format!("http://127.0.0.1:{port}"));
+    let nowhere =
+        Settings { is_facebook_on: true, ..Settings::all_at(&format!("http://127.0.0.1:{port}")) };
+    let video = Videos::default().open(&rig.video).unwrap();
     let services = Services::new(Some(rig.folder.path().into()), nowhere).unwrap();
     for service in Service::ALL {
-        let failure = services.publish(service, &rig.video, &Text::default()).await.unwrap_err();
+        let failure =
+            services.publish(service, &video, &Text::default(), &|_| Ok(())).await.unwrap_err();
         assert_eq!((failure.is_certain, failure.why), (true, Why::Unreachable));
         assert!(!failure.answer.contains("127.0.0.1:"), "{}", failure.answer);
     }
@@ -183,19 +205,26 @@ async fn a_service_that_is_not_there_gets_nothing() {
 
 #[tokio::test]
 async fn an_account_counts_when_its_file_can_be_read() {
+    use Connection::{ByHand, None, Ready};
     let folder = tempfile::tempdir().unwrap();
-    let settings = || Settings::all_at("http://127.0.0.1:9");
-    let services = Services::new(Some(folder.path().into()), settings()).unwrap();
-    let connected = |services: &Services| Service::ALL.map(|s| services.is_connected(s));
-    assert_eq!(connected(&services), [false; 4]);
+    let settings = Settings::all_at("http://127.0.0.1:9");
+    let services = Services::new(Some(folder.path().into()), settings.clone()).unwrap();
+    let connected = |services: &Services| Service::ALL.map(|s| services.connection(s));
+    assert_eq!(connected(&services), [None, ByHand, None, None]);
     cc_fake::connect(folder.path()).unwrap();
-    assert_eq!(connected(&services), [true; 4]);
+    // Facebook is off although its login is there.
+    assert_eq!(connected(&services), [Ready, ByHand, Ready, Ready]);
     std::fs::write(folder.path().join("youtube.json"), "{").unwrap();
-    assert_eq!(connected(&services), [true, true, false, true]);
-    assert_eq!(connected(&Services::new(None, settings()).unwrap()), [false; 4]);
-    let video = folder.path().join("youtube.json");
-    let failure = services.publish(Service::Youtube, &video, &Text::default()).await.unwrap_err();
-    assert_eq!((failure.is_certain, failure.why), (true, Why::Login));
+    assert_eq!(connected(&services), [Ready, ByHand, None, Ready]);
+    assert_eq!(
+        connected(&Services::new(Option::None, settings).unwrap()),
+        [None, ByHand, None, None]
+    );
+    let video = Videos::default().open(&folder.path().join("youtube.json")).unwrap();
+    for service in [Service::Youtube, Service::Facebook] {
+        let result = services.publish(service, &video, &Text::default(), &|_| Ok(())).await;
+        assert!(result.unwrap_err().is_certain);
+    }
 }
 
 #[tokio::test]
@@ -225,4 +254,194 @@ async fn youtube_that_has_every_byte_is_only_asked_again() {
     let failure = rig.press(Service::Youtube).await.unwrap_err();
     assert!(!failure.is_certain, "it is out: {}", failure.answer);
     rig.is_out_once(Service::Youtube);
+}
+
+#[tokio::test]
+async fn a_login_that_may_do_more_is_not_used() {
+    for service in Service::ALL {
+        let rig = Rig::new().await;
+        rig.fake.behave(service.key(), Mode::TooMuch);
+        assert_eq!(rig.services.check(service).await.unwrap_err().why, Why::TooMuch, "{service:?}");
+        assert!(matches!(rig.services.connection(service), Connection::Refused(_)));
+        // It is asked again at the press, and nothing of the upload begins.
+        let failure = rig.press(service).await.unwrap_err();
+        assert_eq!((failure.is_certain, failure.why), (true, Why::TooMuch));
+        let calls = rig.fake.calls();
+        let only = ["/google/token", "/google/tokeninfo", "/graph/debug_token", "/oauth/token/"];
+        assert!(calls.iter().all(|call| only.iter().any(|end| call.ends_with(end))), "{calls:?}");
+        // Connected anew with less, it counts at once.
+        rig.fake.behave(service.key(), Mode::Good);
+        rig.services.check(service).await.unwrap();
+        assert_eq!(rig.services.connection(service), Connection::Ready);
+    }
+}
+
+/// The owner's condition: nothing is deleted and nothing old is changed. Whoever adds a call has to
+/// add it here, and so has to think of that.
+#[tokio::test]
+async fn there_are_no_other_calls_than_these() {
+    let allowed = BTreeSet::from([
+        "POST /google/token",
+        "POST /google/tokeninfo",
+        "POST /youtube/upload/youtube/v3/videos",
+        "PUT /youtube/session/{id}",
+        "GET /graph/debug_token",
+        "POST /graph/{node}/media",
+        "POST /rupload/instagram/{id}",
+        "GET /graph/{node}",
+        "POST /graph/{node}/media_publish",
+        "POST /graph/{node}/video_reels",
+        "POST /rupload/facebook/{id}",
+        "POST /tiktok/v2/oauth/token/",
+        "POST /tiktok/v2/post/publish/inbox/video/init/",
+        "PUT /tiktok/upload/{id}",
+        "POST /tiktok/v2/post/publish/status/fetch/",
+    ]);
+    let mut made = BTreeSet::new();
+    for service in Service::ALL {
+        for mode in Mode::ALL {
+            let rig = Rig::new().await;
+            rig.fake.behave(service.key(), mode);
+            let _ = rig.press(service).await;
+            let _ = rig.services.check(service).await;
+            let place = rig.place.lock().unwrap().clone();
+            let _ = rig.services.look(service, &place.unwrap_or_default(), false).await;
+            made.extend(rig.fake.calls());
+        }
+    }
+    assert_eq!(made.iter().map(String::as_str).collect::<BTreeSet<_>>(), allowed);
+}
+
+#[tokio::test]
+async fn no_secret_comes_out_with_an_answer() {
+    for service in Service::ALL {
+        for mode in Mode::ALL {
+            let rig = Rig::new().await;
+            rig.fake.behave(service.key(), mode);
+            let answer = match rig.press(service).await {
+                Ok(done) => done.answer,
+                Err(failure) => failure.answer,
+            };
+            for secret in
+                ["fake-access", "fake-app-word", "fake-refresh", "/session/", "upload_token"]
+            {
+                assert!(!answer.contains(secret), "{service:?} {mode:?}: {answer}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn what_was_written_down_is_enough_to_ask_later() {
+    for service in Service::ALL {
+        let rig = Rig::new().await;
+        rig.fake.behave(service.key(), Mode::Lost);
+        assert!(!rig.press(service).await.unwrap_err().is_certain);
+        let place = rig.place();
+        let look = || rig.services.look(service, &place, false);
+        assert!(!look().await.unwrap_err().is_certain, "{service:?} still says nothing");
+        rig.fake.behave(service.key(), Mode::Good);
+        assert!(look().await.is_ok(), "{service:?} says it now");
+        rig.is_out_once(service);
+    }
+    // Half of a video is surely not out.
+    let rig = Rig::new().await;
+    rig.fake.behave("youtube", Mode::Half);
+    let video = Videos::default().open(&rig.video).unwrap();
+    let place = Mutex::new(String::new());
+    let keep = |new: &str| {
+        *place.lock().unwrap() = new.into();
+        Err("the disk is full".into())
+    };
+    let text = Text::default();
+    let publish = rig.services.publish(Service::Youtube, &video, &text, &keep);
+    let failure = publish.await.unwrap_err();
+    assert!(failure.is_certain, "what cannot be written down does not go out");
+    let place = place.lock().unwrap().clone();
+    assert!(rig.services.look(Service::Youtube, &place, false).await.unwrap_err().is_certain);
+    assert_eq!(rig.fake.published(), []);
+}
+
+#[tokio::test]
+async fn instagram_that_stumbles_is_waited_for() {
+    let rig = Rig::new().await;
+    rig.fake.behave("instagram", Mode::Stutter);
+    rig.press(Service::Instagram).await.unwrap();
+    rig.is_out_once(Service::Instagram);
+    let begun = rig.fake.calls().iter().filter(|call| *call == "POST /graph/{node}/media").count();
+    assert_eq!(begun, 1);
+}
+
+#[tokio::test]
+async fn facebook_takes_ninety_seconds() {
+    let rig = Rig::of(cc_fake::video(90, 1000)).await;
+    rig.press(Service::Facebook).await.unwrap();
+    let rig = Rig::of(cc_fake::video(91, 1000)).await;
+    let failure = rig.press(Service::Facebook).await.unwrap_err();
+    assert_eq!((failure.is_certain, failure.why), (true, Why::TooLong));
+    assert!(!rig.fake.calls().iter().any(|call| call.contains("video_reels")));
+    let rig = Rig::of(b"no video".to_vec()).await;
+    assert_eq!(rig.press(Service::Facebook).await.unwrap_err().why, Why::File);
+}
+
+#[test]
+fn a_fingerprint_is_of_the_bytes() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("clip.mp4");
+    let videos = Videos::default();
+    std::fs::write(&path, "abc").unwrap();
+    let first = videos.open(&path).unwrap();
+    // As `sha256sum` has it.
+    assert!(first.fingerprint().starts_with("ba7816bf8f01cfea"));
+    assert_eq!(videos.open(&path).unwrap().fingerprint(), first.fingerprint());
+
+    // Another file in its place: the open one is still the old one.
+    std::fs::write(folder.path().join("new"), "abd").unwrap();
+    std::fs::rename(folder.path().join("new"), &path).unwrap();
+    assert_ne!(videos.open(&path).unwrap().fingerprint(), first.fingerprint());
+
+    let open = videos.open(&path).unwrap();
+    assert!(open.is_untouched());
+    std::fs::write(&path, "abe").unwrap();
+    assert!(!open.is_untouched());
+}
+
+/// What a person's browser does with the address: Google sends it back with a code.
+async fn consent(address: &str) -> Vec<(String, String)> {
+    let http =
+        reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+    let answer = http.get(address).send().await.unwrap();
+    assert_eq!(answer.status(), 302);
+    let back = reqwest::Url::parse(answer.headers()["location"].to_str().unwrap()).unwrap();
+    back.query_pairs().into_owned().collect()
+}
+
+#[tokio::test]
+async fn youtube_is_connected_with_the_one_permission() {
+    let rig = Rig::new().await;
+    let folder = rig.folder.path();
+    let login = || GoogleLogin::new(folder, "http://127.0.0.1:1/".into(), rig.settings.clone());
+    std::fs::remove_file(folder.join("youtube.json")).unwrap();
+    assert!(login().is_err(), "without the application at Google");
+    cc_fake::give_client(folder).unwrap();
+
+    // Somebody else's answer, a code of nobody, and a login that may do too much.
+    let first = login().unwrap();
+    let back = consent(&first.address().unwrap()).await;
+    let (state, code) = (&back[0].1, &back[1].1);
+    assert!(first.finish("another", code).await.is_err());
+    let error = first.finish(state, "another-code").await.unwrap_err();
+    assert!(!error.contains("fake-app-word"), "{error}");
+    let other = login().unwrap();
+    assert!(!other.is_ours(state));
+    assert!(other.finish(state, code).await.is_err());
+    rig.fake.behave("youtube", Mode::TooMuch);
+    assert!(first.finish(state, code).await.unwrap_err().contains("youtube.force-ssl"));
+    assert!(!folder.join("youtube.json").exists());
+
+    rig.fake.behave("youtube", Mode::Good);
+    first.finish(state, code).await.unwrap();
+    let mode = std::fs::metadata(folder.join("youtube.json")).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    rig.press(Service::Youtube).await.unwrap();
 }

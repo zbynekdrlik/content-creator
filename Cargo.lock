@@ -253,7 +253,9 @@ dependencies = [
 name = "cc-fake"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "axum",
+ "base64 0.22.1",
  "serde_json",
  "tokio",
 ]
@@ -262,15 +264,17 @@ dependencies = [
 name = "cc-publish"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "axum",
+ "base64 0.22.1",
  "cc-core",
  "cc-fake",
+ "futures-util",
  "reqwest",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
- "tokio-util",
  "tracing",
 ]
 
@@ -307,6 +311,7 @@ dependencies = [
  "futures-util",
  "gloo-net 0.8.0",
  "gloo-timers",
+ "js-sys",
  "leptos",
  "serde",
  "serde_json",

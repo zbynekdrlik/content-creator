@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 /// ```text
 /// Draft ──press──> Publishing ──> Published
 ///   ^                  ├────────> Failed ──press──> Publishing
-///   └──"not there"── Unknown ──"it is there"──> Published
+///   └──"not there"── Unknown <──"it is there", and back──> Published
 /// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -28,6 +28,8 @@ pub enum Refusal {
     AlreadyPublishing,
     AlreadyPublished,
     LookFirst,
+    /// The service may still be working on it.
+    TooEarly,
     NothingToConfirm,
 }
 
@@ -88,6 +90,17 @@ impl State {
             _ => Err(Refusal::NothingToConfirm),
         }
     }
+
+    /// A person takes back "it is there". What the service itself said stays.
+    ///
+    /// # Errors
+    /// When it was not a person who said so.
+    pub const fn take_back(self, by_hand: bool) -> Result<Self, Refusal> {
+        match self {
+            Self::Published if by_hand => Ok(Self::Unknown),
+            _ => Err(Refusal::NothingToConfirm),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -117,6 +130,13 @@ mod tests {
         for state in [State::Draft, State::Publishing, State::Published, State::Failed] {
             assert_eq!(state.looked(false), Err(Refusal::NothingToConfirm));
         }
+    }
+
+    #[test]
+    fn only_a_person_is_taken_back() {
+        assert_eq!(State::Published.take_back(true), Ok(State::Unknown));
+        assert_eq!(State::Published.take_back(false), Err(Refusal::NothingToConfirm));
+        assert_eq!(State::Draft.take_back(true), Err(Refusal::NothingToConfirm));
     }
 
     #[test]

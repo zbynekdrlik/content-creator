@@ -52,6 +52,7 @@ test('a second press is refused, also from another window', async ({ page, clip,
     title: await card.getByLabel('Názov').inputValue(),
     text: await card.getByLabel('Popis').inputValue(),
   };
+  const fingerprint = await clip.watched();
   const other = await context.newPage();
   await other.goto(`/#/${clip.slug}`);
   await expect(clip.card('youtube', other).getByRole('button', { name: 'Zverejniť' })).toBeEnabled();
@@ -61,7 +62,7 @@ test('a second press is refused, also from another window', async ({ page, clip,
   await expect(clip.card('youtube', other).getByText('Zverejňuje sa…')).toBeVisible();
   await expect(clip.card('youtube', other).getByRole('button', { name: 'Zverejniť' })).toHaveCount(0);
   // And a window that did not hear is refused by the server.
-  const press = () => page.request.post(`/api/clips/${clip.slug}/youtube/publish`, { data: { seen } });
+  const press = () => page.request.post(`/api/clips/${clip.slug}/youtube/publish`, { data: { seen, fingerprint } });
   const during = await press();
   expect([during.status(), await during.json()]).toEqual([409, { why: 'state', what: 'alreadypublishing' }]);
   await expect(card.getByText('Zverejnené', { exact: true })).toBeVisible({ timeout: 15_000 });
@@ -82,6 +83,11 @@ test('an unknown result is shown as such, and a person decides', async ({ page, 
   await expect(card.getByText('Treba skontrolovať')).toBeVisible();
   await card.getByRole('button', { name: 'Video tam je', exact: true }).click();
   await expect(card.getByText('Zverejnené', { exact: true })).toBeVisible();
+  // A mistake can be taken back, and said again.
+  await card.getByRole('button', { name: 'To bol omyl' }).click();
+  await expect(card.getByText('Treba skontrolovať')).toBeVisible();
+  await card.getByRole('button', { name: 'Video tam je', exact: true }).click();
+  await expect(card.getByText('Zverejnené', { exact: true })).toBeVisible();
   expect(await clip.published('youtube')).toHaveLength(1);
 });
 
@@ -89,7 +95,12 @@ for (const service of ['instagram', 'facebook'] as const) test(`when it is not o
   await clip.behave(service, 'lost');
   const card = (await clip.open()).card(service);
   await card.getByRole('button', { name: 'Zverejniť' }).click();
-  await card.getByRole('button', { name: 'Video tam nie je' }).click({ timeout: 15_000 });
+  const missing = card.getByRole('button', { name: 'Video tam nie je' });
+  await expect(missing).toBeDisabled({ timeout: 15_000 });
+  await expect(card.getByText(/sa dá potvrdiť od \d+:\d\d\./)).toBeVisible();
+  await expect(missing).toBeEnabled({ timeout: 10_000 });
+  await expect(card.getByText(/sa dá potvrdiť od/)).toBeHidden();
+  await missing.click();
   await expect(card.getByText('Čaká na zverejnenie')).toBeVisible();
   await expect(card.getByRole('button', { name: 'Zverejniť' })).toBeEnabled();
 });
@@ -106,4 +117,17 @@ for (const service of ['instagram', 'facebook'] as const) test(`a refusal of ${s
   await card.getByRole('button', { name: 'Zverejniť' }).click();
   await expect(card.getByText('Zverejnené', { exact: true })).toBeVisible();
   expect(await clip.published(service)).toHaveLength(1);
+});
+
+test('the service is asked before a person may publish again', async ({ clip }) => {
+  await clip.behave('instagram', 'error-and-lost');
+  const card = (await clip.open()).card('instagram');
+  await card.getByRole('button', { name: 'Zverejniť' }).click();
+  const missing = card.getByRole('button', { name: 'Video tam nie je' });
+  await expect(missing).toBeEnabled({ timeout: 20_000 });
+  // By now Instagram knows, and the person has looked too quickly.
+  await clip.behave('instagram', 'good');
+  await missing.click();
+  await expect(card.getByText('Zverejnené', { exact: true })).toBeVisible();
+  expect(await clip.published('instagram')).toHaveLength(1);
 });

@@ -4,10 +4,12 @@ mod access;
 mod app;
 mod clips;
 mod config;
+mod connect;
 mod store;
 
 pub use access::{Access, Door};
 pub use app::App;
 pub use clips::Clips;
 pub use config::Config;
+pub use connect::connect_youtube;
 pub use store::{Audit, Store};

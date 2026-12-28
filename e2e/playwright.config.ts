@@ -64,6 +64,8 @@ export default defineConfig({
     },
     server(PORT, {
       CC_ACCOUNTS: join(folder, 'accounts'),
+      CC_FACEBOOK_ENABLED: '1',
+      CC_LOOK_AFTER_SECONDS: '4',
       ...Object.fromEntries(
         ['instagram', 'facebook', 'youtube', 'tiktok'].map((service) => [
           `CC_ADDRESS_${service.toUpperCase()}`,

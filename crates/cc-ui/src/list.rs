@@ -1,4 +1,4 @@
-use cc_core::api;
+use cc_core::api::{self, Connection};
 use leptos::prelude::*;
 
 use crate::{Told, words};
@@ -28,13 +28,14 @@ fn Line(clip: api::Clip) -> impl IntoView {
             <span class="service">
                 <span>{post.service.name()}</span>
                 <span class=format!("label {}", post.state.key())>
-                    {words::label(post.service, post.state)}
+                    {words::label(post.service, post.state, post.connection == Connection::ByHand)}
                 </span>
             </span>
         }
     });
     // A phone shows no picture of a video before it plays, unless it is asked for a moment of it.
-    let picture = format!("/api/clips/{}/video#t=1", clip.slug);
+    let version = clip.fingerprint.map(|v| format!("?v={v}")).unwrap_or_default();
+    let picture = format!("/api/clips/{}/video{version}#t=1", clip.slug);
     view! {
         <a class="clip" href=format!("#/{}", clip.slug)>
             <video src=picture preload="metadata" muted playsinline tabindex="-1" aria-hidden="true"></video>

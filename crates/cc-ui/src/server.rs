@@ -47,8 +47,19 @@ pub async fn save(slug: &str, service: Service, seen: Text, text: Text) -> Answe
     give(Request::put(&post(slug, service)), &api::Save { seen, text }).await
 }
 
-pub async fn press(slug: &str, service: Service, seen: Text) -> Answer<api::Clip> {
-    give(Request::post(&format!("{}/publish", post(slug, service))), &api::Press { seen }).await
+/// `fingerprint` is of the video that the person has watched.
+pub async fn press(
+    slug: &str,
+    service: Service,
+    seen: Text,
+    fingerprint: String,
+) -> Answer<api::Clip> {
+    let at = format!("{}/publish", post(slug, service));
+    give(Request::post(&at), &api::Press { seen, fingerprint }).await
+}
+
+pub async fn take_back(slug: &str, service: Service) -> Answer<api::Clip> {
+    read(Request::post(&format!("{}/take-back", post(slug, service))).send().await).await
 }
 
 pub async fn looked(slug: &str, service: Service, is_there: bool) -> Answer<api::Clip> {

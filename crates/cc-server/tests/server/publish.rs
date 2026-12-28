@@ -1,10 +1,12 @@
+use cc_core::api::Connection;
 use cc_core::{Refusal, Service, State, Text, api};
 use cc_fake::Mode;
+use cc_publish::Settings;
 use cc_server::Door;
 use reqwest::{Method, StatusCode};
 use serde_json::json;
 
-use crate::rig::{CLIP, Rig, proposal};
+use crate::rig::{CLIP, Rig, VIDEO, proposal};
 
 fn of(service: Service) -> Text {
     if service.has_title() { proposal() } else { Text { title: String::new(), ..proposal() } }
@@ -17,15 +19,16 @@ fn why(told: serde_json::Value) -> api::Error {
 #[tokio::test]
 async fn a_press_publishes_and_is_written_down() {
     let rig = Rig::new().await;
-    for service in Service::ALL {
+    // Facebook wants to know how long the video is, and this one has no length.
+    for service in [Service::Instagram, Service::Youtube, Service::Tiktok] {
         assert_eq!(rig.press(service, &of(service)).await.0, StatusCode::OK);
         assert_eq!(rig.result(service).await.state, State::Published);
-        let audit = rig.store().audit(CLIP, service).unwrap();
+        let audit = rig.app.audit(CLIP, service).unwrap();
         let what: Vec<_> = audit.iter().map(|a| (&*a.who, &*a.what)).collect();
         assert_eq!(what, [("Manažérka", "pressed"), ("server", "published")]);
         assert!(audit[1].answer.is_some());
     }
-    assert_eq!(rig.fake.published().len(), 4);
+    assert_eq!(rig.fake.published().len(), 3);
 }
 
 #[tokio::test]
@@ -74,7 +77,7 @@ async fn after_an_unknown_result_somebody_has_to_look() {
     assert_eq!(why(told), api::Error::State(Refusal::LookFirst));
     assert_eq!(rig.fake.published().len(), 1);
 
-    let looked = format!("/api/clips/{CLIP}/youtube/looked");
+    let looked = looked("youtube");
     assert_eq!(
         rig.ask(Method::POST, &looked, &json!({ "is_there": true })).await.0,
         StatusCode::OK
@@ -99,8 +102,146 @@ async fn nothing_goes_out_that_nobody_saw_or_that_breaks_a_rule() {
 async fn without_an_account_nothing_is_pressed() {
     let rig = Rig::with(Door::Open("Ja".into()), false).await;
     for service in Service::ALL {
-        assert!(!rig.post(service).await.is_connected);
+        assert_eq!(rig.post(service).await.connection, Connection::None);
         assert_eq!(why(rig.press(service, &of(service)).await.1), api::Error::NotConnected);
         assert_eq!(rig.post(service).await.state, State::Draft);
     }
+}
+
+#[tokio::test]
+async fn another_video_than_the_one_that_was_watched_does_not_go_out() {
+    let rig = Rig::new().await;
+    let clip = rig.folder.path().join("clips").join(CLIP);
+    std::fs::write(clip.join("new"), "another video").unwrap();
+    std::fs::rename(clip.join("new"), clip.join("clip.mp4")).unwrap();
+    let (status, told) = rig.press(Service::Youtube, &proposal()).await;
+    assert_eq!((status, why(told)), (StatusCode::CONFLICT, api::Error::VideoChanged));
+    assert_eq!(rig.post(Service::Youtube).await.state, State::Draft);
+    assert_eq!(rig.fake.published(), []);
+}
+
+#[tokio::test]
+async fn what_is_uploaded_is_the_file_that_was_checked() {
+    let rig = Rig::new().await;
+    rig.fake.behave("youtube", Mode::Slow);
+    rig.press(Service::Youtube, &proposal()).await;
+    // While it is on its way, somebody puts another one in its place.
+    let clip = rig.folder.path().join("clips").join(CLIP);
+    std::fs::write(clip.join("new"), "another video").unwrap();
+    std::fs::rename(clip.join("new"), clip.join("clip.mp4")).unwrap();
+    rig.result(Service::Youtube).await;
+    let out = rig.fake.published();
+    assert_eq!(out.iter().map(|p| &*p.bytes).collect::<Vec<_>>(), [VIDEO]);
+}
+
+#[tokio::test]
+async fn the_next_server_asks_for_what_was_on_its_way() {
+    let rig = Rig::new().await;
+    rig.fake.behave("instagram", Mode::Lost);
+    rig.press(Service::Instagram, &of(Service::Instagram)).await;
+    assert_eq!(rig.result(Service::Instagram).await.state, State::Unknown);
+    let early = rig.ask(Method::POST, &looked("instagram"), &json!({ "is_there": false })).await;
+    assert_eq!(
+        (early.0, why(early.1)),
+        (StatusCode::CONFLICT, api::Error::State(Refusal::TooEarly))
+    );
+    assert!(rig.post(Service::Instagram).await.wait > 1700);
+
+    // The same folder with a new server; by now Instagram knows.
+    let Rig { fake, settings, folder, .. } = rig;
+    let old = folder.path().join("data");
+    let copy = tempfile::tempdir().unwrap();
+    for part in ["clips", "accounts", "page"] {
+        std::os::unix::fs::symlink(folder.path().join(part), copy.path().join(part)).unwrap();
+    }
+    std::fs::create_dir(copy.path().join("data")).unwrap();
+    for file in ["content-creator.db", "content-creator.db-wal"] {
+        std::fs::copy(old.join(file), copy.path().join("data").join(file)).unwrap();
+    }
+    fake.behave("instagram", Mode::Good);
+    let next = Rig::start(Door::Open("Ja".into()), fake, settings, copy).await;
+    next.app.begin().unwrap();
+    for _ in 0..200 {
+        if next.post(Service::Instagram).await.state == State::Published {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(next.post(Service::Instagram).await.state, State::Published);
+    assert_eq!(next.fake.published().len(), 1);
+}
+
+fn looked(service: &str) -> String {
+    format!("/api/clips/{CLIP}/{service}/looked")
+}
+
+#[tokio::test]
+async fn it_is_there_can_be_taken_back() {
+    let rig = Rig::new().await;
+    rig.fake.behave("youtube", Mode::Lost);
+    rig.press(Service::Youtube, &proposal()).await;
+    rig.result(Service::Youtube).await;
+    rig.ask(Method::POST, &looked("youtube"), &json!({ "is_there": true })).await;
+    assert!(rig.post(Service::Youtube).await.by_hand);
+    let back = format!("/api/clips/{CLIP}/youtube/take-back");
+    assert_eq!(rig.ask(Method::POST, &back, &json!(null)).await.0, StatusCode::OK);
+    assert_eq!(rig.post(Service::Youtube).await.state, State::Unknown);
+    assert_eq!(rig.ask(Method::POST, &back, &json!(null)).await.0, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn an_account_that_may_do_more_is_refused_at_the_start() {
+    let rig = Rig::new().await;
+    rig.fake.behave("tiktok", Mode::TooMuch);
+    rig.app.begin().unwrap();
+    for _ in 0..200 {
+        if rig.post(Service::Tiktok).await.connection != Connection::Ready {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(matches!(rig.post(Service::Tiktok).await.connection, Connection::Refused(_)));
+    let (status, _) = rig.press(Service::Tiktok, &of(Service::Tiktok)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(rig.post(Service::Tiktok).await.state, State::Draft);
+    assert_eq!(rig.fake.published(), []);
+}
+
+#[tokio::test]
+async fn facebook_is_done_by_hand_until_it_is_switched_on() {
+    let Rig { fake, settings, folder, .. } = Rig::new().await;
+    let settings = Settings { is_facebook_on: false, ..settings };
+    let data = folder.path().join("data");
+    std::fs::rename(&data, folder.path().join("old")).unwrap();
+    let rig = Rig::start(Door::Open("Ja".into()), fake, settings, folder).await;
+    assert_eq!(rig.post(Service::Facebook).await.connection, Connection::ByHand);
+    let (_, told) = rig.press(Service::Facebook, &of(Service::Facebook)).await;
+    assert_eq!(why(told), api::Error::NotConnected);
+    assert_eq!(rig.fake.calls(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn youtube_is_connected_by_a_command() {
+    let rig = Rig::new().await;
+    let accounts = rig.folder.path().join("accounts");
+    std::fs::remove_file(accounts.join("youtube.json")).unwrap();
+    cc_fake::give_client(&accounts).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let here = format!("http://{}/", listener.local_addr().unwrap());
+    let (say, mut said) = tokio::sync::mpsc::unbounded_channel();
+    let settings = rig.settings.clone();
+    let connecting = tokio::spawn(async move {
+        let say = |address: &str| say.send(address.to_owned()).unwrap();
+        cc_server::connect_youtube(&accounts, settings, listener, None, say).await
+    });
+    let address = said.recv().await.unwrap();
+    // Somebody who guesses is sent away, and the command goes on waiting.
+    let guess = rig.http.get(format!("{here}?state=x&code=fake-code")).send().await.unwrap();
+    assert_eq!(guess.status(), StatusCode::BAD_REQUEST);
+    // The browser goes to Google and comes back by itself.
+    let answer = rig.http.get(address).send().await.unwrap();
+    assert_eq!(answer.status(), StatusCode::OK);
+    assert!(answer.text().await.unwrap().contains("je pripojený"));
+    connecting.await.unwrap().unwrap();
+    assert_eq!(rig.post(Service::Youtube).await.connection, Connection::Ready);
 }
