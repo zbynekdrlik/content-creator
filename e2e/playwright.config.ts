@@ -62,7 +62,15 @@ export default defineConfig({
       url: `http://127.0.0.1:${FAKE}/fake/published`,
       reuseExistingServer: false,
     },
-    server(PORT, { CC_ACCOUNTS: join(folder, 'accounts') }),
+    server(PORT, {
+      CC_ACCOUNTS: join(folder, 'accounts'),
+      ...Object.fromEntries(
+        ['instagram', 'facebook', 'youtube', 'tiktok'].map((service) => [
+          `CC_ADDRESS_${service.toUpperCase()}`,
+          `https://example.org/@ucet-${service}`,
+        ]),
+      ),
+    }),
     server(WITHOUT_ACCOUNTS, {}),
   ],
 });

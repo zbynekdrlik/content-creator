@@ -3,7 +3,7 @@ use futures_util::StreamExt as _;
 use reqwest::{Method, StatusCode};
 use serde_json::json;
 
-use crate::rig::{CLIP, Rig, proposal, put_clip};
+use crate::rig::{ADDRESS, CLIP, Rig, proposal, put_clip};
 
 #[tokio::test]
 async fn the_status_has_the_version() {
@@ -29,6 +29,8 @@ async fn clips_are_listed_with_their_proposals() {
     assert_eq!(slugs, [("pokazeny", true), (CLIP, false)]);
     let post = rig.post(Service::Youtube).await;
     assert_eq!((post.text, post.state, post.is_connected), (proposal(), State::Draft, true));
+    assert_eq!(post.account, None);
+    assert_eq!(rig.post(Service::Facebook).await.account.as_deref(), Some(ADDRESS));
 }
 
 #[tokio::test]

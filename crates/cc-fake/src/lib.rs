@@ -1,4 +1,4 @@
-//! The calls of the three services that `cc-publish` makes, as their documentation describes
+//! The calls of the services that `cc-publish` makes, as their documentation describes
 //! them (the addresses are in `cc-publish`). It is strict: a call that is not as described gets
 //! the refusal that the service would give, and nothing counts as published.
 //!
@@ -9,9 +9,9 @@ use std::path::Path as FilePath;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Form, Path, Query, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::body::{Body, Bytes};
+use axum::extract::{DefaultBodyLimit, Form, FromRequest as _, Path, Query, State};
+use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
@@ -105,7 +105,8 @@ pub fn connect(folder: &FilePath) -> std::io::Result<()> {
     std::fs::write(folder.join("youtube.json"), app("client_id").to_string())?;
     std::fs::write(folder.join("tiktok.json"), app("client_key").to_string())?;
     let meta = json!({ "account_id": ACCOUNT, "access_token": TOKEN });
-    std::fs::write(folder.join("instagram.json"), meta.to_string())
+    std::fs::write(folder.join("instagram.json"), meta.to_string())?;
+    std::fs::write(folder.join("facebook.json"), meta.to_string())
 }
 
 /// Ends the connection with no answer, without the words of a real panic.
@@ -188,7 +189,9 @@ impl Fake {
             .route("/graph/{node}/media", post(instagram_begin))
             .route("/graph/{node}/media_publish", post(instagram_publish))
             .route("/graph/{node}", get(instagram_look))
-            .route("/rupload/{id}", post(instagram_bytes))
+            .route("/graph/{node}/video_reels", post(facebook_begin_or_end))
+            .route("/rupload/instagram/{id}", post(instagram_bytes))
+            .route("/rupload/facebook/{id}", post(facebook_bytes))
             .route("/tiktok/v2/oauth/token/", post(tiktok_login))
             .route("/tiktok/v2/post/publish/inbox/video/init/", post(tiktok_begin))
             .route("/tiktok/v2/post/publish/status/fetch/", post(tiktok_look))
@@ -386,7 +389,7 @@ async fn instagram_publish(
     }
 }
 
-/// A container, or a media that is out, whose number begins with `m`.
+/// A container, a media that is out, whose number begins with `m`, or a video of Facebook, `v`.
 async fn instagram_look(
     State(fake): State<Fake>,
     Path(node): Path<String>,
@@ -394,6 +397,9 @@ async fn instagram_look(
 ) -> Response {
     if !is_in(&headers, "Bearer") {
         return graph_error(190, "no token");
+    }
+    if let Some(id) = node.strip_prefix('v') {
+        return facebook_look(&fake, id).await;
     }
     if let Some(id) = node.strip_prefix('m') {
         return Json(json!({ "permalink": format!("https://www.instagram.com/reel/fake{id}/") }))
@@ -410,6 +416,92 @@ async fn instagram_look(
         (false, _) => "FINISHED",
     };
     Json(json!({ "status_code": code, "status": code })).into_response()
+}
+
+/// `start` comes as JSON and `finish` as a form.
+async fn facebook_begin_or_end(
+    State(fake): State<Fake>,
+    Path(page): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let mode = fake.mode("facebook").await;
+    if !is_in(&headers, "Bearer") || mode == Mode::LoggedOut {
+        return graph_error(190, "the token is over");
+    }
+    if page != ACCOUNT {
+        return graph_error(100, "no such page");
+    }
+    if serde_json::from_slice::<Value>(&body).is_ok_and(|start| start["upload_phase"] == "start") {
+        let id = fake.begin(Upload::default());
+        return Json(json!({ "video_id": format!("v{id}"), "upload_url": "" })).into_response();
+    }
+    let request = Request::new(Body::from(body));
+    let (mut parts, body) = request.into_parts();
+    parts.method = Method::POST;
+    parts.headers = headers;
+    let form = Fields::from_request(Request::from_parts(parts, body), &()).await;
+    let Ok(Form(form)) = form else { return graph_error(100, "no form") };
+    let is = |key: &str, value: &str| form.get(key).is_some_and(|given| given == value);
+    let id = form.get("video_id").and_then(|id| id.strip_prefix('v')?.parse().ok());
+    let far = id.and_then(|id| fake.how_far(id));
+    let is_ready = far.is_some_and(|(there, _, is_out)| there > 0 && !is_out);
+    if !is("upload_phase", "finish") || !is("video_state", "PUBLISHED") || !is_ready {
+        return graph_error(100, "wrong parameter");
+    }
+    let id = id.unwrap_or_default();
+    if let Some(upload) = fake.inner().uploads.get_mut(id) {
+        upload.text = form.get("description").cloned().unwrap_or_default();
+    }
+    // It takes the video and finds only later that it cannot work with it.
+    if mode != Mode::Partly {
+        fake.put_out("facebook", id);
+    }
+    if matches!(mode, Mode::Lost | Mode::LostButTold) {
+        return hang_up();
+    }
+    Json(json!({ "success": true })).into_response()
+}
+
+async fn facebook_bytes(
+    State(fake): State<Fake>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let is_right = is_in(&headers, "OAuth")
+        && text_of(&headers, "content-type") == "application/octet-stream"
+        && text_of(&headers, "offset") == "0"
+        && text_of(&headers, "file_size") == body.len().to_string();
+    let mode = fake.mode("facebook").await;
+    if mode == Mode::Half {
+        return hang_up();
+    }
+    let id = id.strip_prefix('v').and_then(|id| id.parse().ok());
+    let Some(id) = id.filter(|_| is_right && mode != Mode::Refuse) else {
+        let why = json!({ "retriable": false, "type": "ProcessingFailedError" });
+        return refusal(StatusCode::BAD_REQUEST, json!({ "debug_info": why }));
+    };
+    fake.take(id, &body);
+    Json(json!({ "success": true })).into_response()
+}
+
+async fn facebook_look(fake: &Fake, id: &str) -> Response {
+    let Some((_, _, is_out)) = id.parse().ok().and_then(|id| fake.how_far(id)) else {
+        return graph_error(100, "no such video");
+    };
+    let status = match fake.mode("facebook").await {
+        Mode::Partly => json!({ "video_status": "error", "processing_phase":
+            { "status": "error", "error": { "message": "Resolution too low." } } }),
+        mode if is_out && mode != Mode::Lost => {
+            json!({ "video_status": "ready", "publishing_phase":
+            { "status": "completed", "publish_status": "published" } })
+        }
+        _ => {
+            json!({ "video_status": "processing", "publishing_phase": { "status": "not_started" } })
+        }
+    };
+    Json(json!({ "status": status })).into_response()
 }
 
 async fn tiktok_login(State(fake): State<Fake>, Form(form): Fields) -> Response {

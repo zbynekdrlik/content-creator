@@ -33,6 +33,7 @@ pub fn meaning(service: Service, state: State) -> Option<String> {
 pub const fn open(service: Service) -> &'static str {
     match service {
         Service::Instagram => "Otvoriť na Instagrame",
+        Service::Facebook => "Otvoriť na Facebooku",
         Service::Youtube => "Otvoriť na YouTube",
         Service::Tiktok => "Otvoriť na TikToku",
     }

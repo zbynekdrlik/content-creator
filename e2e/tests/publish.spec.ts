@@ -7,6 +7,8 @@ const size = () => statSync(join(process.env.E2E_FOLDER!, 'test.mp4')).size;
 for (const [service, link] of [
   ['youtube', /^https:\/\/www\.youtube\.com\/shorts\//],
   ['instagram', /^https:\/\/www\.instagram\.com\/reel\//],
+  // Facebook tells no address of the reel, so there is only that of the account.
+  ['facebook', undefined],
 ] as const) {
   test(`a press publishes on ${service} exactly once`, async ({ page, clip }) => {
     await clip.behave(service, 'slow');
@@ -15,7 +17,9 @@ for (const [service, link] of [
     await card.getByRole('button', { name: 'Zverejniť' }).dblclick();
     await expect(card.getByText('Zverejňuje sa…')).toBeVisible();
     await expect(card.getByText('Zverejnené', { exact: true })).toBeVisible({ timeout: 15_000 });
-    await expect(card.getByRole('link')).toHaveAttribute('href', link);
+    const open = card.getByRole('link', { name: /^Otvoriť na/ });
+    if (link) await expect(open).toHaveAttribute('href', link);
+    else await expect(open).toHaveCount(0);
     await expect(card.getByRole('button', { name: 'Zverejniť' })).toHaveCount(0);
     await expect(card.getByLabel('Popis')).not.toBeEditable();
     const out = await clip.published(service);
@@ -81,25 +85,25 @@ test('an unknown result is shown as such, and a person decides', async ({ page, 
   expect(await clip.published('youtube')).toHaveLength(1);
 });
 
-test('when it is not there, it can be published after all', async ({ clip }) => {
-  await clip.behave('instagram', 'lost');
-  const card = (await clip.open()).card('instagram');
+for (const service of ['instagram', 'facebook'] as const) test(`when it is not on ${service}, it can be published after all`, async ({ clip }) => {
+  await clip.behave(service, 'lost');
+  const card = (await clip.open()).card(service);
   await card.getByRole('button', { name: 'Zverejniť' }).click();
   await card.getByRole('button', { name: 'Video tam nie je' }).click({ timeout: 15_000 });
   await expect(card.getByText('Čaká na zverejnenie')).toBeVisible();
   await expect(card.getByRole('button', { name: 'Zverejniť' })).toBeEnabled();
 });
 
-test('a refusal says that nothing is out, and it can be tried again', async ({ clip }) => {
-  await clip.behave('instagram', 'refuse');
-  const card = (await clip.open()).card('instagram');
+for (const service of ['instagram', 'facebook'] as const) test(`a refusal of ${service} says that nothing is out, and it can be tried again`, async ({ clip }) => {
+  await clip.behave(service, 'refuse');
+  const card = (await clip.open()).card(service);
   await card.getByRole('button', { name: 'Zverejniť' }).click();
   await expect(card.getByText('Nepodarilo sa')).toBeVisible();
   await expect(card.getByText('Nič sa nezverejnilo.')).toBeVisible();
   await expect(card.getByText('Služba video odmietla.')).toBeVisible();
-  expect(await clip.published('instagram')).toHaveLength(0);
-  await clip.behave('instagram', 'good');
+  expect(await clip.published(service)).toHaveLength(0);
+  await clip.behave(service, 'good');
   await card.getByRole('button', { name: 'Zverejniť' }).click();
   await expect(card.getByText('Zverejnené', { exact: true })).toBeVisible();
-  expect(await clip.published('instagram')).toHaveLength(1);
+  expect(await clip.published(service)).toHaveLength(1);
 });

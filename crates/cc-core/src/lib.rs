@@ -5,6 +5,6 @@ mod clip;
 mod rules;
 mod state;
 
-pub use clip::{ClipFile, Service, Text, is_slug};
+pub use clip::{ClipFile, Service, Text, account_name, is_slug};
 pub use rules::{Count, Problem, counts, problems};
 pub use state::{Refusal, State};

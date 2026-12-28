@@ -1,5 +1,7 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use cc_core::Service;
 use cc_publish::Settings;
 
 use crate::{Access, Door};
@@ -11,6 +13,8 @@ pub struct Config {
     pub data: PathBuf,
     pub page: PathBuf,
     pub accounts: Option<PathBuf>,
+    /// Where each account is seen, for the person at the page.
+    pub addresses: BTreeMap<Service, String>,
     pub services: Settings,
     pub door: Door,
 }
@@ -58,12 +62,24 @@ impl Config {
             services.youtube_privacy = privacy;
         }
 
+        let mut addresses = BTreeMap::new();
+        for service in Service::ALL {
+            let name = format!("CC_ADDRESS_{}", service.key().to_uppercase());
+            if let Some(address) = var(&name) {
+                if !address.starts_with("https://") {
+                    return Err(format!("{name} has to begin with https://"));
+                }
+                addresses.insert(service, address);
+            }
+        }
+
         Ok(Self {
             port,
             clips: folder("CC_CLIPS", "clips")?,
             data: folder("CC_DATA", ".local/share/content-creator")?,
             page: var("CC_PAGE").map_or_else(|| "crates/cc-ui/dist".into(), PathBuf::from),
             accounts: var("CC_ACCOUNTS").map(PathBuf::from),
+            addresses,
             services,
             door,
         })
@@ -115,6 +131,9 @@ mod tests {
     fn mistakes_are_told() {
         let with = |name, value| read(&[ACCESS[0], ACCESS[1], (name, value)]);
         assert!(with("CC_PORT", "x").is_err());
+        assert!(with("CC_ADDRESS_FACEBOOK", "javascript:x").is_err());
+        let good = with("CC_ADDRESS_FACEBOOK", "https://example.org/x").unwrap();
+        assert_eq!(good.addresses[&Service::Facebook], "https://example.org/x");
         assert!(with("CC_YOUTUBE_PRIVACY", "secret").is_err());
         assert_eq!(
             with("CC_YOUTUBE_PRIVACY", "private").unwrap().services.youtube_privacy,

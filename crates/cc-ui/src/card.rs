@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use cc_core::{Service, State, Text, api, counts, problems};
+use cc_core::{Service, State, Text, account_name, api, counts, problems};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use wasm_bindgen_futures::JsFuture;
@@ -105,6 +105,17 @@ pub fn Card(slug: String, service: Service, post: Memo<Option<api::Post>>) -> im
         });
     };
 
+    let account = move || {
+        let address = post.with(|post| post.as_ref()?.account.clone())?;
+        let name = account_name(&address).to_owned();
+        Some(view! {
+            <p class="quiet">
+                "Účet: "
+                <a href=address target="_blank" rel="noopener noreferrer">{name}</a>
+            </p>
+        })
+    };
+
     let id = format!("text-{}", service.key());
     let title_id = format!("title-{}", service.key());
     let title = service.has_title().then(|| {
@@ -148,6 +159,7 @@ pub fn Card(slug: String, service: Service, post: Memo<Option<api::Post>>) -> im
                     {move || words::label(service, state.get())}
                 </span>
             </header>
+            {account}
             <Outcome service post state />
             <Show when=move || state.get() == State::Unknown>
                 <div class="keys">

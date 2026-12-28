@@ -10,6 +10,7 @@ use serde_json::Value;
 use tempfile::TempDir;
 
 pub const CLIP: &str = "prvy-klip";
+pub const ADDRESS: &str = "https://example.org/nasa-stranka";
 
 pub struct Rig {
     pub fake: Fake,
@@ -35,6 +36,7 @@ pub fn put_clip(folder: &Path, slug: &str) {
     std::fs::write(clip.join("clip.mp4"), b"0123456789").unwrap();
     let file = serde_json::json!({ "title": "Prvý klip", "texts": {
         "instagram": { "text": "Návrh #viera" },
+        "facebook": { "text": "Návrh #viera" },
         "youtube": proposal(),
         "tiktok": { "text": "Návrh #viera" },
     }});
@@ -55,8 +57,9 @@ impl Rig {
         let fake = Fake::default();
         let settings = Settings::all_at(&listen(fake.clone().router()).await);
         let services = Services::new(Some(accounts), settings).unwrap();
+        let addresses = [(Service::Facebook, ADDRESS.to_owned())].into();
         let store = Store::open(&at.join("db")).unwrap();
-        let app = App::new(door, Clips::new(at.join("clips")), store, services).unwrap();
+        let app = App::new(door, Clips::new(at.join("clips")), store, services, addresses).unwrap();
         let base = listen(app.router(&at.join("page"))).await;
         Self { fake, base, http: Client::new(), folder }
     }

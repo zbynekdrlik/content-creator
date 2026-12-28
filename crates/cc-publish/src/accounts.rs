@@ -15,10 +15,10 @@ pub struct Google {
     pub refresh_token: String,
 }
 
-/// `instagram.json`
+/// `instagram.json` and `facebook.json`
 #[derive(Deserialize)]
 pub struct Meta {
-    /// The number of the Instagram account, not its name.
+    /// The number of the Instagram account or of the Facebook page, not its name.
     pub account_id: String,
     pub access_token: String,
 }
@@ -70,6 +70,10 @@ impl Accounts {
 
     pub fn instagram(&self) -> Option<Meta> {
         self.read("instagram.json")
+    }
+
+    pub fn facebook(&self) -> Option<Meta> {
+        self.read("facebook.json")
     }
 
     pub fn tiktok(&self) -> Option<Tiktok> {

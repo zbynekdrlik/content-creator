@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::Path as FilePath;
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,6 +28,7 @@ struct Inner {
     clips: Clips,
     store: Store,
     services: Services,
+    addresses: BTreeMap<Service, String>,
     /// The slug of a clip that has changed.
     changed: broadcast::Sender<String>,
 }
@@ -66,10 +68,16 @@ type Answer<T> = Result<Json<T>, Refused>;
 impl App {
     /// # Errors
     /// When the database is broken.
-    pub fn new(door: Door, clips: Clips, store: Store, services: Services) -> Result<Self, String> {
+    pub fn new(
+        door: Door,
+        clips: Clips,
+        store: Store,
+        services: Services,
+        addresses: BTreeMap<Service, String>,
+    ) -> Result<Self, String> {
         store.recover().map_err(|error| format!("{error:?}"))?;
         let changed = broadcast::Sender::new(64);
-        Ok(Self(Arc::new(Inner { door, clips, store, services, changed })))
+        Ok(Self(Arc::new(Inner { door, clips, store, services, addresses, changed })))
     }
 
     /// `page` is the folder with the page that Trunk has built.
@@ -103,6 +111,7 @@ impl App {
             Ok(api::Post {
                 service,
                 is_connected: self.0.services.is_connected(service),
+                account: self.0.addresses.get(&service).cloned(),
                 state: row.state,
                 text: row.text,
                 link: row.link,

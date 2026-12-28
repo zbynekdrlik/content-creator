@@ -14,7 +14,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(&config.data)?;
     let store = Store::open(&config.data.join("content-creator.db"))?;
     let services = Services::new(config.accounts, config.services)?;
-    let app = App::new(config.door, Clips::new(config.clips), store, services)?;
+    let app = App::new(config.door, Clips::new(config.clips), store, services, config.addresses)?;
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         port = config.port,

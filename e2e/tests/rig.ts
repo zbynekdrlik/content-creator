@@ -8,8 +8,9 @@ const fake = process.env.E2E_FAKE!;
 export const withoutAccounts = process.env.E2E_WITHOUT_ACCOUNTS!;
 let number = 0;
 
-type Service = 'instagram' | 'youtube' | 'tiktok';
-const NAMES = { instagram: 'Instagram', youtube: 'YouTube Shorts', tiktok: 'TikTok' };
+export const SERVICES = ['instagram', 'facebook', 'youtube', 'tiktok'] as const;
+type Service = (typeof SERVICES)[number];
+const NAMES = { instagram: 'Instagram', facebook: 'Facebook', youtube: 'YouTube Shorts', tiktok: 'TikTok' };
 
 /** A clip that no other test knows, so each begins with a draft. */
 export class Clip {
@@ -20,7 +21,7 @@ export class Clip {
     const folder = join(process.env.E2E_FOLDER!, 'clips', this.slug);
     mkdirSync(folder);
     const text = `Popis ${this.slug} #viera #nádej`;
-    const texts = { instagram: { text }, youtube: { title: `Názov ${this.slug}`, text }, tiktok: { text } };
+    const texts = { instagram: { text }, facebook: { text }, youtube: { title: `Názov ${this.slug}`, text }, tiktok: { text } };
     writeFileSync(join(folder, 'clip.json'), JSON.stringify({ title: this.title, texts }));
     copyFileSync(join(process.env.E2E_FOLDER!, 'test.mp4'), join(folder, 'clip.mp4'));
   }
@@ -64,7 +65,7 @@ export const test = base.extend<{ clip: Clip }>({
   },
   clip: async ({ page }, use) => {
     const clip = new Clip(page);
-    for (const service of ['instagram', 'youtube', 'tiktok'] as const) await clip.behave(service, 'good');
+    for (const service of SERVICES) await clip.behave(service, 'good');
     await use(clip);
   },
 });

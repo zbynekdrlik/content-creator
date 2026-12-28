@@ -1,4 +1,4 @@
-import { expect, test, withoutAccounts } from './rig';
+import { SERVICES, expect, test, withoutAccounts } from './rig';
 
 test('from the list to a clip that plays from any place', async ({ page, clip }) => {
   await page.goto('/');
@@ -74,9 +74,17 @@ test('the text for TikTok is copied', async ({ page, clip, context }) => {
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(`Popis ${clip.slug} #viera #nádej`);
 });
 
+test('each service names the account where the clip goes', async ({ clip }) => {
+  await clip.open();
+  for (const service of SERVICES) {
+    const account = clip.card(service).getByRole('link', { name: `@ucet-${service}`, exact: true });
+    await expect(account).toHaveAttribute('href', `https://example.org/@ucet-${service}`);
+  }
+});
+
 test('without an account the key is off', async ({ page, clip }) => {
   await page.goto(`${withoutAccounts}/#/${clip.slug}`);
-  for (const service of ['instagram', 'youtube', 'tiktok'] as const) {
+  for (const service of SERVICES) {
     await expect(clip.card(service).getByText('Účet nie je pripojený.')).toBeVisible();
     await expect(clip.card(service).getByRole('button', { name: 'Zverejniť' })).toBeDisabled();
   }

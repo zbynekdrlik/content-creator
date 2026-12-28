@@ -6,10 +6,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use cc_core::Text;
-use serde_json::Value;
 
 use crate::accounts::Meta;
-use crate::http::{Answer, LONG, SHORT, Silence, send, size, with_part};
+use crate::http::{LONG, SHORT, Silence, send, size, with_part};
+use crate::meta::{Graph, failure, is_their_fault};
 use crate::{Done, Failure, Note, Publish, Settings, Why};
 
 /// "We recommend querying a container's status once per minute, for no more than 5 minutes."
@@ -22,42 +22,24 @@ pub struct Instagram<'a> {
     pub account: Meta,
 }
 
-/// The codes are on
-/// <https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/error-codes>
-/// and <https://developers.facebook.com/docs/graph-api/guides/error-handling>.
-fn failure(answer: &Answer) -> Failure {
-    let mut failure = answer.failure();
-    if answer.json()["error"]["code"] == 190 {
-        failure.why = Why::Login;
-    }
-    failure
-}
-
-/// A fault on their side comes with 400 too: `is_transient`, or -1, "Instagram server error".
-fn is_their_fault(answer: &Answer) -> bool {
-    let error = &answer.json()["error"];
-    answer.is_broken() || error["is_transient"] == true || error["code"] == -1
-}
-
 impl Instagram<'_> {
-    async fn ask(&self, request: reqwest::RequestBuilder) -> Result<Value, Failure> {
-        let request = request.bearer_auth(&self.account.access_token);
-        let answer = send(request, SHORT).await.map_err(Silence::failure)?;
-        if answer.is_good() { Ok(answer.json()) } else { Err(failure(&answer)) }
+    fn graph(&self) -> Graph<'_> {
+        Graph { token: &self.account.access_token }
     }
 
     /// `EXPIRED`, `ERROR`, `FINISHED`, `IN_PROGRESS` or `PUBLISHED`, with the words to it.
     async fn state(&self, container: &str) -> Result<(String, String), Failure> {
-        let at = format!("{}/{container}", self.settings.instagram);
-        let told = self.ask(self.http.get(at).query(&[("fields", "status_code,status")])).await?;
+        let at = format!("{}/{container}", self.settings.graph);
+        let told =
+            self.graph().ask(self.http.get(at).query(&[("fields", "status_code,status")])).await?;
         let code = told["status_code"].as_str().unwrap_or_default().to_owned();
         Ok((code, told.to_string()))
     }
 
     async fn link(&self, media: &str) -> Option<String> {
-        let at = format!("{}/{media}", self.settings.instagram);
+        let at = format!("{}/{media}", self.settings.graph);
         // https://developers.facebook.com/docs/instagram-platform/reference/instagram-media
-        let told = self.ask(self.http.get(at).query(&[("fields", "permalink")])).await;
+        let told = self.graph().ask(self.http.get(at).query(&[("fields", "permalink")])).await;
         told.ok()?["permalink"].as_str().map(Into::into)
     }
 
@@ -82,14 +64,14 @@ impl Instagram<'_> {
 impl Publish for Instagram<'_> {
     async fn publish(&self, video: &Path, text: &Text) -> Result<Done, Failure> {
         let size = size(video).await?;
-        let account = format!("{}/{}", self.settings.instagram, self.account.account_id);
+        let account = format!("{}/{}", self.settings.graph, self.account.account_id);
 
         let begin = self.http.post(format!("{account}/media")).form(&[
             ("media_type", "REELS"),
             ("upload_type", "resumable"),
             ("caption", &text.text),
         ]);
-        let container = self.ask(begin).await?;
+        let container = self.graph().ask(begin).await?;
         let Some(container) = container["id"].as_str() else {
             return Err(Failure::certain(Why::Refused, container.to_string()));
         };

@@ -1,6 +1,8 @@
 //! What each service takes. Read on 28.12.2026:
 //! - Instagram, "Maximum 2200 characters, 30 hashtags, and 20 @ tags":
 //!   <https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media>
+//! - Facebook gives no limit for the description of a reel, so there is none here:
+//!   <https://developers.facebook.com/docs/video-api/guides/reels-publishing/>
 //! - YouTube, a title of 100 characters, a description of 5000, neither with `<` or `>`:
 //!   <https://developers.google.com/youtube/v3/docs/videos>
 //! - TikTok, 2200 UTF-16 units. This is the limit of a caption of a direct post; a draft takes no
@@ -73,6 +75,7 @@ pub fn counts(service: Service, text: &Text) -> Vec<Count> {
             Count { what: "Hashtagy", is: marked(&text.text, '#'), most: 30 },
             Count { what: "Označenia @", is: marked(&text.text, '@'), most: 20 },
         ],
+        Service::Facebook => Vec::new(),
         Service::Youtube => vec![
             Count { what: "Znaky v názve", is: text.title.chars().count(), most: 100 },
             Count { what: "Znaky v popise", is: letters, most: 5000 },

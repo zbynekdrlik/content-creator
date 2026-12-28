@@ -1,4 +1,4 @@
-//! The three clients against `cc-fake`. `Settings::all_at` leaves no address of a real service.
+//! The clients against `cc-fake`. `Settings::all_at` leaves no address of a real service.
 
 use std::path::PathBuf;
 
@@ -50,7 +50,7 @@ impl Rig {
         match service {
             Service::Youtube => assert_eq!(out[0].title, "Názov 🚗"),
             Service::Tiktok => return assert_eq!(out[0].text, ""),
-            Service::Instagram => {}
+            Service::Instagram | Service::Facebook => {}
         }
         assert_eq!(out[0].text, "Popis & #viera\nriadok");
     }
@@ -61,6 +61,7 @@ async fn it_goes_out_as_it_is() {
     for (service, link, note) in [
         (Service::Youtube, Some("https://www.youtube.com/shorts/video0"), None),
         (Service::Instagram, Some("https://www.instagram.com/reel/fake0/"), None),
+        (Service::Facebook, None, None),
         (Service::Tiktok, None, Some(Note::InInbox)),
     ] {
         let rig = Rig::new().await;
@@ -137,7 +138,7 @@ async fn a_break_in_the_middle() {
     rig.press(Service::Youtube).await.unwrap();
     rig.is_out_once(Service::Youtube);
 
-    for service in [Service::Instagram, Service::Tiktok] {
+    for service in [Service::Instagram, Service::Facebook, Service::Tiktok] {
         let rig = Rig::of_size(if service == Service::Tiktok { 70_000_000 } else { 1000 }).await;
         rig.fake.behave(service.key(), Mode::Half);
         let failure = rig.press(service).await.unwrap_err();
@@ -155,10 +156,15 @@ async fn what_is_out_but_not_as_asked_is_told() {
         rig.fake.behave(service.key(), Mode::Partly);
         assert_eq!(rig.press(service).await.unwrap().note, Some(note));
     }
-    let rig = Rig::new().await;
-    rig.fake.behave("tiktok", Mode::Partly);
-    let failure = rig.press(Service::Tiktok).await.unwrap_err();
-    assert!(failure.is_certain && failure.answer.contains("frame_rate_check_failed"));
+    // These two take the video and find a fault in it later.
+    for (service, answer) in
+        [(Service::Tiktok, "frame_rate_check_failed"), (Service::Facebook, "Resolution too low.")]
+    {
+        let rig = Rig::new().await;
+        rig.fake.behave(service.key(), Mode::Partly);
+        let failure = rig.press(service).await.unwrap_err();
+        assert!(failure.is_certain && failure.answer.contains(answer), "{}", failure.answer);
+    }
 }
 
 #[tokio::test]
@@ -181,12 +187,12 @@ async fn an_account_counts_when_its_file_can_be_read() {
     let settings = || Settings::all_at("http://127.0.0.1:9");
     let services = Services::new(Some(folder.path().into()), settings()).unwrap();
     let connected = |services: &Services| Service::ALL.map(|s| services.is_connected(s));
-    assert_eq!(connected(&services), [false; 3]);
+    assert_eq!(connected(&services), [false; 4]);
     cc_fake::connect(folder.path()).unwrap();
-    assert_eq!(connected(&services), [true; 3]);
+    assert_eq!(connected(&services), [true; 4]);
     std::fs::write(folder.path().join("youtube.json"), "{").unwrap();
-    assert_eq!(connected(&services), [true, false, true]);
-    assert_eq!(connected(&Services::new(None, settings()).unwrap()), [false; 3]);
+    assert_eq!(connected(&services), [true, true, false, true]);
+    assert_eq!(connected(&Services::new(None, settings()).unwrap()), [false; 4]);
     let video = folder.path().join("youtube.json");
     let failure = services.publish(Service::Youtube, &video, &Text::default()).await.unwrap_err();
     assert_eq!((failure.is_certain, failure.why), (true, Why::Login));

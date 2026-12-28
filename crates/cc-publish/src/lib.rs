@@ -1,11 +1,13 @@
-//! One trait, three services.
+//! One trait, four services.
 //!
 //! The one thing that matters here is what a failure says: `is_certain` means that nothing is out,
 //! so another press is harmless. Whatever is not sure of that says so, and a person looks.
 
 mod accounts;
+mod facebook;
 mod http;
 mod instagram;
+mod meta;
 mod tiktok;
 mod youtube;
 
@@ -110,8 +112,10 @@ trait Publish {
 pub struct Settings {
     pub youtube: String,
     pub google_login: String,
-    pub instagram: String,
+    /// Of Instagram and Facebook.
+    pub graph: String,
     pub instagram_upload: String,
+    pub facebook_upload: String,
     pub tiktok: String,
     /// `public`, `unlisted` or `private`.
     pub youtube_privacy: String,
@@ -129,8 +133,10 @@ impl Settings {
             // https://developers.google.com/identity/protocols/oauth2/web-server#offline
             google_login: "https://oauth2.googleapis.com".into(),
             // https://developers.facebook.com/docs/instagram-platform/content-publishing/
-            instagram: "https://graph.facebook.com/v27.0".into(),
+            graph: "https://graph.facebook.com/v27.0".into(),
             instagram_upload: "https://rupload.facebook.com/ig-api-upload/v27.0".into(),
+            // https://developers.facebook.com/docs/video-api/guides/reels-publishing/
+            facebook_upload: "https://rupload.facebook.com/video-upload/v27.0".into(),
             // https://developers.tiktok.com/doc/content-posting-api-reference-upload-video
             tiktok: "https://open.tiktokapis.com".into(),
             youtube_privacy: "public".into(),
@@ -145,8 +151,9 @@ impl Settings {
         Self {
             youtube: format!("{base}/youtube"),
             google_login: format!("{base}/google"),
-            instagram: format!("{base}/graph"),
-            instagram_upload: format!("{base}/rupload"),
+            graph: format!("{base}/graph"),
+            instagram_upload: format!("{base}/rupload/instagram"),
+            facebook_upload: format!("{base}/rupload/facebook"),
             tiktok: format!("{base}/tiktok"),
             youtube_privacy: "public".into(),
             wait: Some(Duration::from_millis(20)),
@@ -158,14 +165,14 @@ impl Settings {
     }
 }
 
-/// The three services with the accounts that are connected.
+/// The services with the accounts that are connected.
 pub struct Services {
     accounts: Accounts,
     settings: Settings,
     http: reqwest::Client,
     /// One clip at a time to each. TikTok gives a new login at every use, so two at once would
     /// take it from each other.
-    busy: [Mutex<()>; 3],
+    busy: [Mutex<()>; 4],
 }
 
 impl Services {
@@ -186,6 +193,7 @@ impl Services {
         match service {
             Service::Youtube => self.accounts.youtube().is_some(),
             Service::Instagram => self.accounts.instagram().is_some(),
+            Service::Facebook => self.accounts.facebook().is_some(),
             Service::Tiktok => self.accounts.tiktok().is_some(),
         }
     }
@@ -211,6 +219,10 @@ impl Services {
             Service::Instagram => {
                 let account = self.accounts.instagram().ok_or_else(gone)?;
                 instagram::Instagram { http, settings, account }.publish(video, text).await
+            }
+            Service::Facebook => {
+                let account = self.accounts.facebook().ok_or_else(gone)?;
+                facebook::Facebook { http, settings, account }.publish(video, text).await
             }
             Service::Tiktok => {
                 let account = self.accounts.tiktok().ok_or_else(gone)?;

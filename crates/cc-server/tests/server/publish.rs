@@ -25,7 +25,7 @@ async fn a_press_publishes_and_is_written_down() {
         assert_eq!(what, [("Manažérka", "pressed"), ("server", "published")]);
         assert!(audit[1].answer.is_some());
     }
-    assert_eq!(rig.fake.published().len(), 3);
+    assert_eq!(rig.fake.published().len(), 4);
 }
 
 #[tokio::test]

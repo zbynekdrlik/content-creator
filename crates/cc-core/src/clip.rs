@@ -7,19 +7,21 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "lowercase")]
 pub enum Service {
     Instagram,
+    Facebook,
     Youtube,
     Tiktok,
 }
 
 impl Service {
     /// In the order of the page.
-    pub const ALL: [Self; 3] = [Self::Instagram, Self::Youtube, Self::Tiktok];
+    pub const ALL: [Self; 4] = [Self::Instagram, Self::Facebook, Self::Youtube, Self::Tiktok];
 
     /// As it is written in addresses, in the database and in `clip.json`.
     #[must_use]
     pub const fn key(self) -> &'static str {
         match self {
             Self::Instagram => "instagram",
+            Self::Facebook => "facebook",
             Self::Youtube => "youtube",
             Self::Tiktok => "tiktok",
         }
@@ -34,6 +36,7 @@ impl Service {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Instagram => "Instagram",
+            Self::Facebook => "Facebook",
             Self::Youtube => "YouTube Shorts",
             Self::Tiktok => "TikTok",
         }
@@ -63,6 +66,7 @@ pub struct Text {
 ///   "title": "Name of the clip on our page",
 ///   "texts": {
 ///     "instagram": { "text": "…" },
+///     "facebook": { "text": "…" },
 ///     "youtube": { "title": "…", "text": "…" },
 ///     "tiktok": { "text": "…" }
 ///   }
@@ -76,6 +80,13 @@ pub struct ClipFile {
     pub title: String,
     #[serde(default)]
     pub texts: BTreeMap<Service, Text>,
+}
+
+/// What an account is called, from the end of its address: "https://example.org/@name" is "@name".
+#[must_use]
+pub fn account_name(address: &str) -> &str {
+    let address = address.trim_end_matches('/');
+    address.rsplit('/').next().unwrap_or(address)
 }
 
 /// Whether the name of a folder may be a clip: it goes into addresses and paths as it is.
@@ -114,7 +125,13 @@ mod tests {
             assert_eq!(Service::from_key(service.key()), Some(service));
             assert_eq!(serde_json::to_value(service).unwrap(), service.key());
         }
-        assert_eq!(Service::from_key("facebook"), None);
+        assert_eq!(Service::from_key("friendica"), None);
+    }
+
+    #[test]
+    fn an_account_is_called_by_the_end_of_its_address() {
+        assert_eq!(account_name("https://example.org/@name"), "@name");
+        assert_eq!(account_name("https://example.org/name/"), "name");
     }
 
     #[test]

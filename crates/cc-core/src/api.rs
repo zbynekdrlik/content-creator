@@ -33,6 +33,8 @@ pub struct Clip {
 pub struct Post {
     pub service: Service,
     pub is_connected: bool,
+    /// The address of the account where the clip goes.
+    pub account: Option<String>,
     pub state: State,
     pub text: Text,
     pub link: Option<String>,
