@@ -1,0 +1,128 @@
+use std::path::Path;
+use std::time::Duration;
+
+use cc_core::{Service, State, Text, api};
+use cc_fake::Fake;
+use cc_publish::{Services, Settings};
+use cc_server::{App, Clips, Door, Store};
+use reqwest::{Client, Method, StatusCode};
+use serde_json::Value;
+use tempfile::TempDir;
+
+pub const VIDEO: &[u8] = b"0123456789";
+/// Its SHA-256.
+pub const FINGERPRINT: &str = "84d89877f0d4041efb6bf91a16f0248f2fd573e6af05c19f96bedb9f882f7882";
+pub const CLIP: &str = "prvy-klip";
+pub const ADDRESS: &str = "https://example.org/nasa-stranka";
+
+pub struct Rig {
+    pub fake: Fake,
+    pub base: String,
+    pub http: Client,
+    pub app: App,
+    pub settings: Settings,
+    pub folder: TempDir,
+}
+
+async fn listen(router: axum::Router) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    base
+}
+
+pub fn proposal() -> Text {
+    Text { title: "Názov".into(), text: "Návrh #viera".into() }
+}
+
+pub fn put_clip(folder: &Path, slug: &str) {
+    let clip = folder.join("clips").join(slug);
+    std::fs::create_dir_all(&clip).unwrap();
+    std::fs::write(clip.join("clip.mp4"), VIDEO).unwrap();
+    let file = serde_json::json!({ "title": "Prvý klip", "texts": {
+        "instagram": { "text": "Návrh #viera" },
+        "facebook": { "text": "Návrh #viera" },
+        "youtube": proposal(),
+        "tiktok": { "text": "Návrh #viera" },
+    }});
+    std::fs::write(clip.join("clip.json"), file.to_string()).unwrap();
+}
+
+impl Rig {
+    pub async fn with(door: Door, is_connected: bool) -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let at = folder.path();
+        put_clip(at, CLIP);
+        std::fs::create_dir(at.join("page")).unwrap();
+        std::fs::write(at.join("page/index.html"), "the page").unwrap();
+        let accounts = at.join("accounts");
+        if is_connected {
+            cc_fake::connect(&accounts).unwrap();
+        }
+        let fake = Fake::default();
+        let base = listen(fake.clone().router()).await;
+        let settings = Settings { is_facebook_on: true, ..Settings::all_at(&base) };
+        Self::start(door, fake, settings, folder).await
+    }
+
+    /// A server on what is in the folder.
+    pub async fn start(door: Door, fake: Fake, settings: Settings, folder: TempDir) -> Self {
+        Self::waiting(door, fake, settings, folder, Duration::from_mins(30)).await
+    }
+
+    /// `look_after` is how long nobody can say that a video is not there.
+    pub async fn waiting(
+        door: Door,
+        fake: Fake,
+        settings: Settings,
+        folder: TempDir,
+        look_after: Duration,
+    ) -> Self {
+        let at = folder.path();
+        let services = Services::new(Some(at.join("accounts")), settings.clone()).unwrap();
+        let addresses = [(Service::Facebook, ADDRESS.to_owned())].into();
+        let store = Store::open(&at.join("data")).unwrap();
+        let clips = Clips::new(at.join("clips"));
+        let app = App::new(door, clips, store, services, addresses, look_after);
+        let base = listen(app.clone().router(&at.join("page"))).await;
+        Self { fake, base, http: Client::new(), app, settings, folder }
+    }
+
+    pub async fn new() -> Self {
+        Self::with(Door::Open("Manažérka".into()), true).await
+    }
+
+    pub async fn ask(&self, how: Method, path: &str, body: &Value) -> (StatusCode, Value) {
+        let request = self.http.request(how, format!("{}{path}", self.base)).json(body);
+        let answer = request.send().await.unwrap();
+        (answer.status(), answer.json().await.unwrap_or_default())
+    }
+
+    pub async fn press(&self, service: Service, text: &Text) -> (StatusCode, Value) {
+        let path = format!("/api/clips/{CLIP}/{}/publish", service.key());
+        self.ask(
+            Method::POST,
+            &path,
+            &serde_json::json!({ "seen": text, "fingerprint": FINGERPRINT }),
+        )
+        .await
+    }
+
+    pub async fn post(&self, service: Service) -> api::Post {
+        let at = format!("{}/api/clips/{CLIP}", self.base);
+        let clip: api::Clip = self.http.get(at).send().await.unwrap().json().await.unwrap();
+        clip.posts.into_iter().find(|post| post.service == service).unwrap()
+    }
+
+    /// When it is not on its way any more.
+    pub async fn result(&self, service: Service) -> api::Post {
+        for _ in 0..500 {
+            let post = self.post(service).await;
+            if post.state != State::Publishing {
+                return post;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("it is still on its way after ten seconds");
+    }
+}

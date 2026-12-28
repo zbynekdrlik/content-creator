@@ -12,7 +12,7 @@ Makes short vertical clips for YouTube, Instagram and TikTok from our own record
 - Recordings, transcripts, finished clips, logins and keys never go into the repository. People are seen and heard in them, and the repository is public. They stay in this account, outside the checkout.
 - Nothing is published without the owner's yes to that clip. Before it he gets a link to the finished clip and the text that would go with it.
 - Every picture, video and piece of music that is not ours needs a licence that allows this use; the clip's record says where each one comes from.
-- strih-snv is a live production computer. This project reads finished recordings from it and changes nothing there. dcontroller's plan of events says when it is in use (`~/.claude/rules/av-rig-services.md`).
+- strih-snv is a live production computer. This project reads finished recordings from it and changes nothing there. dcontroller's plan of events says when it is in use: `GET https://dcontroller.newlevel.media/api/events`; while `stop` is true, nothing is done there.
 
 ## This computer
 
@@ -24,6 +24,21 @@ Makes short vertical clips for YouTube, Instagram and TikTok from our own record
 - `presenter` follows the sermon live and has its words as text.
 - `songplayer` and `restreamer` work with YouTube; `restreamer` sends the service there.
 - The stacks in `~/.claude/rules/house-stack.md`: `wstack` for a page, `astack` for sound, `vstack` for video on the card.
+
+## The publishing page
+
+`crates/cc-core` rules and states without I/O, `cc-publish` the four services, `cc-server` axum and SQLite, `cc-ui` the page (Leptos, Trunk), `cc-fake` the stand-in for the services in every test.
+
+- **A clip** is a folder `~/clips/<slug>/` (lowercase letters, digits, `-`) with `clip.mp4` and `clip.json`: `{"title": "…", "texts": {"instagram": {"text": "…"}, "facebook": {"text": "…"}, "youtube": {"title": "…", "text": "…"}, "tiktok": {"text": "…"}}}`. The texts are the first proposal; what is saved on the page lives in the database and the server never writes the file.
+- **Settings** are environment variables. Who comes: `CC_ACCESS_TEAM` (`https://<team>.cloudflareaccess.com`) and `CC_ACCESS_AUD`, or alone `CC_LOCAL_DEV=<name>`, which lets everybody in as that person, is only for work on this computer, and does not start with `CC_ACCOUNTS` and the real services. The rest: `CC_PORT` (8960), `CC_CLIPS`, `CC_DATA` (`~/.local/share/content-creator`, one server at a time), `CC_PAGE` (the built page), `CC_YOUTUBE_PRIVACY` (`public`), `CC_ACCOUNTS`, and `CC_ADDRESS_INSTAGRAM`, `_FACEBOOK`, `_YOUTUBE`, `_TIKTOK`: the public address of each account, whose last part the page shows as its name.
+- **`CC_ACCOUNTS`** is the folder with the logins, `youtube.json`, `instagram.json`, `facebook.json` and `tiktok.json`; the fields are in `crates/cc-publish/src/accounts.rs`. Without a file the account is not connected. The server must be able to write there: TikTok changes its login at every use. YouTube is connected by `cc-server connect-youtube`, with Google's client file as `youtube-client.json` in that folder.
+- **The owner's condition: the connection can neither delete videos nor change old ones.** The permissions that a login may have are in `crates/cc-publish/src/permissions.rs`, and one with more is refused. Do not widen that list, or the list of calls in the test `there_are_no_other_calls_than_these`, without the owner. Facebook's permission can delete, so it is off unless `CC_FACEBOOK_ENABLED=1`, which is the owner's decision.
+- **No try against a real service:** `CC_SERVICES_AT=<address of cc-fake>` replaces the addresses of all of them at once. Set it whenever you start the server with logins and do not mean to publish.
+- An unknown result is never made a failure. "Surely not out" is a value that only `crates/cc-publish/src/proof.rs` makes: from `Before`, which the step that publishes takes away, or from a status of the service. Everything else is unknown by its type; do not add another way. What stays unclear only a person decides, 30 minutes later at the earliest and after the service was asked; without its answer after 10 more minutes, and the page says so.
+- Every press is an attempt with its own number. Whatever writes a result (`Store::change_result`) names the attempt and is refused when there is a newer one; the page sends back the number it was shown.
+- What a service answers goes through `Secrets` before it is stored, logged or shown. The column `place` may hold an upload session: it is for nobody's eyes.
+
+Tests: `cargo test --workspace`; the browser: `trunk build` in `crates/cc-ui`, `cargo build -p cc-server -p cc-fake`, then `npm ci && npx playwright test` in `e2e`.
 
 ## Playbook router
 

@@ -1,0 +1,10 @@
+{
+  "name": "Klipy na zverejnenie",
+  "short_name": "Klipy",
+  "lang": "sk",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#07070c",
+  "theme_color": "#07070c",
+  "icons": [{ "src": "icon.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }]
+}

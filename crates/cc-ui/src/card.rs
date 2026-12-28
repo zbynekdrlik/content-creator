@@ -1,0 +1,427 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use cc_core::api::{self, Connection};
+use cc_core::{Service, State, Text, account_name, counts, problems};
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use wasm_bindgen_futures::JsFuture;
+
+use crate::{Told, server, words};
+
+/// A text in the hands of a person: what it began from, and what is written now.
+#[derive(Clone, Default, PartialEq)]
+struct Draft {
+    seen: Text,
+    now: Text,
+}
+
+type Drafts = HashMap<(String, Service), Draft>;
+
+/// What was written and not saved when somebody went to another clip. It is there when they return.
+#[derive(Clone, Default)]
+pub struct Unsaved(Arc<Mutex<Drafts>>);
+
+impl Unsaved {
+    fn with<T>(&self, use_it: impl FnOnce(&mut Drafts) -> T) -> T {
+        use_it(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+/// One service: its text, how far it is, and the press.
+#[component]
+pub fn Card(
+    slug: String,
+    service: Service,
+    post: Memo<Option<api::Post>>,
+    /// The fingerprint of the video that the person watches.
+    watched: RwSignal<Option<String>>,
+    /// Another one lies on the server.
+    is_new: Memo<bool>,
+) -> impl IntoView {
+    let told = expect_context::<Told>();
+    let unsaved = expect_context::<Unsaved>();
+    let key = (slug.clone(), service);
+    let slug = StoredValue::new(slug);
+
+    let draft = RwSignal::new(unsaved.with(|all| all.remove(&key)).unwrap_or_default());
+    let is_changed = Memo::new(move |_| draft.with(|draft| draft.seen != draft.now));
+    // A new text of the server is shown, unless the person is writing.
+    Effect::new(move |_| {
+        let Some(text) = post.with(|post| post.as_ref().map(|post| post.text.clone())) else {
+            return;
+        };
+        if draft.with_untracked(|draft| draft.seen == draft.now && draft.seen != text) {
+            draft.set(Draft { seen: text.clone(), now: text });
+        }
+    });
+    on_cleanup(move || {
+        if let Some(draft) = draft.try_get_untracked().filter(|draft| draft.seen != draft.now) {
+            unsaved.with(|all| all.insert(key, draft));
+        }
+    });
+
+    let state = Memo::new(move |_| post.with(|p| p.as_ref().map(|p| p.state).unwrap_or_default()));
+    let connection = Memo::new(move |_| {
+        post.with(|p| p.as_ref().map_or(Connection::None, |p| p.connection.clone()))
+    });
+    let is_ready = Memo::new(move |_| connection.get() == Connection::Ready);
+    let by_hand = Memo::new(move |_| connection.get() == Connection::ByHand);
+    let is_said = Memo::new(move |_| post.with(|p| p.as_ref().is_some_and(|p| p.by_hand)));
+    let attempt = Memo::new(move |_| post.with(|p| p.as_ref().map_or(0, |p| p.attempt)));
+    let is_silent = Memo::new(move |_| post.with(|p| p.as_ref().is_some_and(|p| p.is_silent)));
+    let does_not_know =
+        Memo::new(move |_| post.with(|p| p.as_ref().is_some_and(|p| p.does_not_know)));
+    let is_open = Memo::new(move |_| state.get().edit().is_ok());
+    let is_right = Memo::new(move |_| draft.with(|draft| problems(service, &draft.now).is_empty()));
+
+    // From the press of any button until the server has answered.
+    let is_busy = RwSignal::new(false);
+    let trouble = RwSignal::new(None::<String>);
+    let answered = move |answer: Result<api::Clip, String>| {
+        match answer {
+            Ok(clip) => told.put(clip),
+            Err(words) => {
+                trouble.set(Some(words));
+                // The server knows something that the page does not, such as another video.
+                spawn_local(told.load());
+            }
+        }
+        is_busy.set(false);
+    };
+    // Whoever begins to watch the new video knows what this was about.
+    Effect::new(move |_| {
+        watched.track();
+        trouble.set(None);
+    });
+    // The question has ended, so "it has not answered yet" is not true any more.
+    Effect::new(move |_| {
+        if does_not_know.get() {
+            trouble.set(None);
+        }
+    });
+    let begin = move || {
+        trouble.set(None);
+        !is_busy.try_update(|busy| std::mem::replace(busy, true)).unwrap_or(true)
+    };
+
+    let save = move |_| {
+        if !begin() {
+            return;
+        }
+        spawn_local(async move {
+            let Draft { seen, now } = draft.get_untracked();
+            let answer = server::save(&slug.get_value(), service, seen, now.clone()).await;
+            if answer.is_ok() {
+                // Something may have been written meanwhile, and stays.
+                draft.update(|draft| draft.seen = now);
+            }
+            answered(answer);
+        });
+    };
+    let press = move |_| {
+        if !begin() {
+            return;
+        }
+        spawn_local(async move {
+            let seen = draft.with_untracked(|draft| draft.now.clone());
+            let watched = watched.get_untracked().unwrap_or_default();
+            answered(server::press(&slug.get_value(), service, seen, watched).await);
+        });
+    };
+    let looked = move |is_there: bool| {
+        // What the person sees at this moment, and not what comes later.
+        let looked = api::Looked {
+            is_there,
+            attempt: attempt.get_untracked(),
+            is_silent: is_silent.get_untracked(),
+        };
+        if !begin() {
+            return;
+        }
+        spawn_local(async move {
+            answered(server::looked(&slug.get_value(), service, looked).await);
+        });
+    };
+
+    let take_back = move |_| {
+        let attempt = attempt.get_untracked();
+        if !begin() {
+            return;
+        }
+        spawn_local(async move {
+            answered(server::take_back(&slug.get_value(), service, attempt).await);
+        });
+    };
+
+    // The time of the day from which somebody can say that the video is not there.
+    let early = RwSignal::new(None::<String>);
+    let wait = Memo::new(move |_| post.with(|p| p.as_ref().map_or(0, |p| p.wait)));
+    let timer = StoredValue::new(None::<TimeoutHandle>);
+    let stop = move || {
+        if let Some(timer) = timer.try_update_value(Option::take).flatten() {
+            timer.clear();
+        }
+    };
+    on_cleanup(stop);
+    Effect::new(move |_| {
+        stop();
+        let wait = wait.get();
+        early.set((wait > 0).then(|| {
+            let when = js_sys::Date::new(&(js_sys::Date::now() + f64::from(wait) * 1000.0).into());
+            // The minute that is not over yet does not count.
+            let minutes = when.get_hours() * 60 + when.get_minutes() + 1;
+            format!("{}:{:02}", minutes / 60 % 24, minutes % 60)
+        }));
+        if wait > 0 {
+            let over = move || early.set(None);
+            timer.set_value(set_timeout_with_handle(over, Duration::from_secs(wait.into())).ok());
+        }
+    });
+
+    let account = move || {
+        let address = post.with(|post| post.as_ref()?.account.clone())?;
+        let name = account_name(&address).to_owned();
+        Some(view! {
+            <p class="quiet">
+                "Účet: "
+                <a href=address target="_blank" rel="noopener noreferrer">{name}</a>
+            </p>
+        })
+    };
+
+    let id = format!("text-{}", service.key());
+    let title_id = format!("title-{}", service.key());
+    let title = service.has_title().then(|| {
+        view! {
+            <label for=title_id.clone()>"Názov"</label>
+            <input
+                id=title_id.clone()
+                type="text"
+                prop:value=move || draft.with(|draft| draft.now.title.clone())
+                on:input:target=move |event| draft.update(|draft| draft.now.title = event.target().value())
+                readonly=move || !is_open.get()
+            />
+        }
+    });
+    let limits = move || {
+        draft
+            .with(|draft| counts(service, &draft.now))
+            .into_iter()
+            .map(|count| {
+                let words = format!(
+                    "{}: {} / {}",
+                    count.what,
+                    words::number(count.is),
+                    words::number(count.most)
+                );
+                view! { <span class:problem=count.is_over()>{words}</span> }
+            })
+            .collect_view()
+    };
+    let faults = move || {
+        let all = draft.with(|draft| problems(service, &draft.now));
+        let shown = all.into_iter().map(|p| view! { <p class="problem">{p.words()}</p> });
+        is_open.get().then(|| shown.collect_view())
+    };
+
+    view! {
+        <section class="card" aria-label=service.name()>
+            <header>
+                <h2>{service.name()}</h2>
+                <span class=move || format!("label {}", state.get().key())>
+                    {move || words::label(service, state.get(), by_hand.get())}
+                </span>
+            </header>
+            {account}
+            <Outcome service post state />
+            <Show when=move || state.get() == State::Unknown>
+                <Show when=move || does_not_know.get()>
+                    <p>{words::DOES_NOT_KNOW}</p>
+                </Show>
+                <Show when=move || is_silent.get()>
+                    <p class="problem">{words::SILENT}</p>
+                </Show>
+                {move || early.get().map(|when| view! { <p>{words::too_early(&when)}</p> })}
+                <div class="keys">
+                    <button type="button" class="ws-key" disabled=is_busy on:click=move |_| looked(true)>
+                        "Video tam je"
+                    </button>
+                    <button
+                        type="button"
+                        class="ws-key"
+                        disabled=move || is_busy.get() || early.with(Option::is_some)
+                        on:click=move |_| looked(false)
+                    >
+                        "Video tam nie je"
+                    </button>
+                </div>
+            </Show>
+            <Show when=move || is_said.get()>
+                <p class="quiet">"Že je video zverejnené, potvrdil človek, nie služba."</p>
+                <button type="button" class="ws-key" disabled=is_busy on:click=take_back>
+                    "To bol omyl"
+                </button>
+            </Show>
+            {title}
+            <label for=id.clone()>"Popis"</label>
+            <textarea
+                id=id
+                rows="5"
+                prop:value=move || draft.with(|draft| draft.now.text.clone())
+                on:input:target=move |event| draft.update(|draft| draft.now.text = event.target().value())
+                readonly=move || !is_open.get()
+            ></textarea>
+            <p class="limits">{limits}</p>
+            {faults}
+            <ByHand slug=slug.get_value() service draft watched trouble />
+            <Show when=move || is_open.get()>
+                <How service connection post />
+                <Show when=move || is_changed.get()>
+                    <p class="quiet">
+                        "Zmeny nie sú uložené."
+                        {move || (!by_hand.get()).then_some(" Zverejniť sa dá až po uložení.")}
+                    </p>
+                </Show>
+                <div class="keys">
+                    <button
+                        type="button"
+                        class="ws-key"
+                        disabled=move || is_busy.get() || !is_changed.get()
+                        on:click=save
+                    >
+                        "Uložiť"
+                    </button>
+                    <Show when=move || !by_hand.get()>
+                        <button
+                            type="button"
+                            class="ws-key main"
+                            disabled=move || {
+                                is_busy.get() || is_changed.get() || !is_ready.get()
+                                    || !is_right.get() || is_new.get()
+                                    || watched.with(Option::is_none)
+                            }
+                            on:click=press
+                        >
+                            "Zverejniť"
+                        </button>
+                    </Show>
+                </div>
+            </Show>
+            {move || trouble.get().map(|words| view! { <p class="problem" role="alert">{words}</p> })}
+        </section>
+    }
+}
+
+/// What came of the last press.
+#[component]
+fn Outcome(service: Service, post: Memo<Option<api::Post>>, state: Memo<State>) -> impl IntoView {
+    let meaning =
+        move || words::meaning(service, state.get()).map(|words| view! { <p>{words}</p> });
+    let about = move || {
+        let post = post.get()?;
+        let link = post.link.map(|link| {
+            view! { <a href=link target="_blank" rel="noopener noreferrer">{words::open(service)}</a> }
+        });
+        let answer =
+            matches!(post.state, State::Failed | State::Unknown).then_some(post.answer).flatten();
+        let answer = answer.map(|answer| {
+            view! { <details><summary>"Podrobnosti pre technika"</summary><code>{answer}</code></details> }
+        });
+        Some(view! { {post.note.map(|note| view! { <p>{note}</p> })} {link} {answer} })
+    };
+    view! { <div class="result" role="status">{meaning}{about}</div> }
+}
+
+/// How the clip gets to the service, where it is not just the press.
+#[component]
+fn How(
+    service: Service,
+    connection: Memo<Connection>,
+    post: Memo<Option<api::Post>>,
+) -> impl IntoView {
+    move || {
+        let words = match connection.get() {
+            // The result of the last press has said it already.
+            Connection::Refused(why)
+                if post.with(|post| post.as_ref().is_some_and(|p| p.note.as_ref() == Some(&why))) =>
+            {
+                return ().into_any();
+            }
+            Connection::Refused(why) => return view! { <p class="problem">{why}</p> }.into_any(),
+            Connection::None => {
+                "Účet nie je pripojený. Zatiaľ sa dá zverejniť ručne: stiahnite video a skopírujte popis.".into()
+            }
+            Connection::ByHand => format!(
+                "Na {} sa video nahráva ručne: stiahnite ho, skopírujte popis a zverejnite ho v aplikácii.",
+                service.name(),
+            ),
+            // TikTok takes no text from us, so the person carries it over.
+            Connection::Ready if service == Service::Tiktok => {
+                "Na TikToku sa video nezverejní hneď: príde ako správa do aplikácie TikTok. Tam ho otvoríte, vložíte skopírovaný popis a zverejníte.".into()
+            }
+            Connection::Ready => return ().into_any(),
+        };
+        view! { <p class="quiet">{words}</p> }.into_any()
+    }
+}
+
+/// For whoever publishes in the app of the service.
+#[component]
+fn ByHand(
+    slug: String,
+    service: Service,
+    draft: RwSignal<Draft>,
+    watched: RwSignal<Option<String>>,
+    trouble: RwSignal<Option<String>>,
+) -> impl IntoView {
+    let address = move || {
+        let version = watched.get().map(|v| format!("&v={v}")).unwrap_or_default();
+        format!("/api/clips/{slug}/video?download=1{version}")
+    };
+    let title = service.has_title().then(|| {
+        view! { <Copy label="Kopírovať názov" draft what=|text| &text.title trouble /> }
+    });
+    view! {
+        <div class="keys">
+            {title}
+            <Copy label="Kopírovať popis" draft what=|text| &text.text trouble />
+            <Show when=move || watched.with(Option::is_some)>
+                <a class="ws-key" href=address.clone() download="">"Stiahnuť video"</a>
+            </Show>
+        </div>
+    }
+}
+
+#[component]
+fn Copy(
+    label: &'static str,
+    draft: RwSignal<Draft>,
+    what: fn(&Text) -> &String,
+    trouble: RwSignal<Option<String>>,
+) -> impl IntoView {
+    let is_copied = RwSignal::new(false);
+    let copy = move |_| {
+        spawn_local(async move {
+            let text = draft.with_untracked(|draft| what(&draft.now).clone());
+            let copied = JsFuture::from(window().navigator().clipboard().write_text(&text)).await;
+            is_copied.set(copied.is_ok());
+            if copied.is_err() {
+                trouble.set(Some(
+                    "Text sa nepodarilo skopírovať. Označte ho a skopírujte ručne.".into(),
+                ));
+            }
+        });
+    };
+    // The text on the page is another one again.
+    Effect::new(move |_| {
+        draft.track();
+        is_copied.set(false);
+    });
+    view! {
+        <button type="button" class="ws-key" on:click=copy>
+            {move || if is_copied.get() { "Skopírované" } else { label }}
+        </button>
+    }
+}

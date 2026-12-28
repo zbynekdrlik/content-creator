@@ -1,0 +1,24 @@
+[package]
+name = "cc-ui"
+description = "The page where a person looks at a clip, corrects its texts and publishes it"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+cc-core.workspace = true
+console_error_panic_hook = "0.1"
+futures-util = { version = "0.3", default-features = false }
+gloo-net = "0.8"
+gloo-timers = { version = "0.4", features = ["futures"] }
+js-sys = "0.3"
+leptos = { version = "0.8.23", features = ["csr"] }
+serde.workspace = true
+serde_json.workspace = true
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Clipboard", "Location", "Navigator", "Window"] }
+wstack-look = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.13.1", features = ["page"] }
+
+[lints]
+workspace = true
