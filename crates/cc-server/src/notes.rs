@@ -127,6 +127,22 @@ impl Server {
     }
 }
 
+/// JSON with nothing but ASCII in it, so that no character of a note can end the line or reach a
+/// terminal as a command.
+fn line(note: &Note) -> serde_json::Result<String> {
+    let mut line = String::new();
+    for char in serde_json::to_string(note)?.chars() {
+        if char.is_ascii() && char != '\u{7f}' {
+            line.push(char);
+        } else {
+            for unit in char.encode_utf16(&mut [0; 2]) {
+                line.push_str(&format!("\\u{unit:04x}"));
+            }
+        }
+    }
+    Ok(line)
+}
+
 /// Every note is one JSON object on a line of `out`.
 ///
 /// # Errors
@@ -149,7 +165,7 @@ pub async fn run(data: &Path, command: Command, out: &mut impl Write) -> Result<
         }
     };
     for note in &notes {
-        writeln!(out, "{}", serde_json::to_string(note)?)?;
+        writeln!(out, "{}", line(note)?)?;
     }
     out.flush()?;
     Ok(End::Done)

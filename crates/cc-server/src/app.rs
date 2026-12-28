@@ -11,7 +11,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Extension, Json, Router};
 use cc_core::api::Connection;
-use cc_core::{NoteState, Service, State as PostState, Text, api, note_problem, problems};
+use cc_core::{
+    NoteState, Service, State as PostState, Text, answer_problem, api, problems, sent_problem,
+};
 use cc_publish::{Done, Failure, Said, Services, Video, Videos};
 use serde::Deserialize;
 use tokio::sync::broadcast;
@@ -435,7 +437,8 @@ async fn clips(State(app): State<App>, Extension(Who(who)): Extension<Who>) -> A
         })?;
         let mut clips: Vec<api::Clip> =
             all.iter().map(|found| app.shown(found)).collect::<Result<_, _>>()?;
-        for (slug, _) in app.0.store.open_posts()? {
+        let open = app.0.store.open_posts()?.into_iter().map(|(slug, _)| slug);
+        for slug in open.chain(app.0.store.clips_with_notes()?) {
             if clips.iter().all(|clip| clip.slug != slug) {
                 clips.push(app.gone(&slug)?);
             }
@@ -448,7 +451,10 @@ async fn clips(State(app): State<App>, Extension(Who(who)): Extension<Who>) -> A
 async fn clip(State(app): State<App>, Path(slug): Path<String>) -> Answer<api::Clip> {
     let clip = app.answer_open(slug).await?;
     // Neither a folder nor anything to decide.
-    if clip.is_gone && clip.posts.is_empty() {
+    if clip.is_gone
+        && clip.posts.is_empty()
+        && !app.0.store.clips_with_notes()?.contains(&clip.slug)
+    {
         return Err(api::Error::NotFound.into());
     }
     Ok(clip)
@@ -513,7 +519,7 @@ async fn send_note(
     Json(note): Json<api::SendNote>,
 ) -> Answer<api::Clip> {
     let found = app.0.clips.find(&slug).ok_or(api::Error::NotFound)?;
-    if let Some(problem) = note_problem(&note.text) {
+    if let Some(problem) = sent_problem(&note) {
         return Err(api::Error::Text(problem).into());
     }
     app.0.store.send_note(&slug, &who, &note)?;
@@ -554,8 +560,8 @@ async fn answer_note(
     Json(api::AnswerNote { text }): Json<api::AnswerNote>,
 ) -> Answer<api::Note> {
     let text = text.trim();
-    if text.is_empty() {
-        return Err(api::Error::Text("Odpoveď je prázdna.".into()).into());
+    if let Some(problem) = answer_problem(text) {
+        return Err(api::Error::Text(problem).into());
     }
     let note = app.0.store.answer_note(id, text)?;
     app.tell(&note.clip);

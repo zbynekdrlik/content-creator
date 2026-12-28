@@ -110,11 +110,18 @@ pub fn Notes(
         spawn_local(async move {
             match server::send_note(&slug.get_value(), &note).await {
                 Ok(clip) => {
-                    told.put(clip);
+                    // When the page knows the note already, the answer may be the older of the two.
+                    if notes.with_untracked(|notes| notes.iter().all(|one| one.key != note.key)) {
+                        told.put(clip);
+                    }
                     empty();
+                    told.load().await;
                 }
                 Err(why) => {
-                    trouble.set(Some(words::not_sent(why)));
+                    // The page may have found the note at the server before this answer came.
+                    if draft.with_untracked(|draft| draft.tried.as_ref() == Some(&note)) {
+                        trouble.set(Some(words::not_sent(why)));
+                    }
                     spawn_local(told.load());
                 }
             }

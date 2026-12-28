@@ -4,6 +4,9 @@ use rusqlite::{Connection, OptionalExtension as _, Row, ToSql, TransactionBehavi
 
 use super::{Store, broken};
 
+/// So many notes of one clip can be open at once. No person gets there, only a fault.
+const MOST_OPEN: i64 = 200;
+
 fn note(row: &Row) -> rusqlite::Result<Note> {
     let state: String = row.get("state")?;
     let state = NoteState::from_key(&state)
@@ -48,17 +51,36 @@ impl Store {
         read(&self.db(), "WHERE state <> 'done' ORDER BY id", &[]).map_err(|e| broken(&e))
     }
 
+    /// The clips with an open note, or with an answer of the last day that a person may not have seen.
+    ///
+    /// # Errors
+    /// When the database is broken.
+    pub fn clips_with_notes(&self) -> Result<Vec<String>, api::Error> {
+        let read = || {
+            self.db()
+                .prepare_cached(
+                    "SELECT DISTINCT clip FROM notes WHERE state <> 'done'
+                         OR done > strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 day') ORDER BY clip",
+                )?
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()
+        };
+        read().map_err(|e| broken(&e))
+    }
+
     /// The same note sent once more is kept once.
     ///
     /// # Errors
-    /// When the database is broken, or the key belongs to another note.
+    /// When the database is broken, the key belongs to another note, or too many are open.
     pub fn send_note(&self, clip: &str, who: &str, new: &SendNote) -> Result<(), api::Error> {
         let SendNote { key, text, seconds, fingerprint } = new;
         let db = self.db();
         let added = db.execute(
             "INSERT INTO notes (key, clip, fingerprint, seconds, text, who)
-             VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (key) DO NOTHING",
-            params![key, clip, fingerprint, seconds, text, who],
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6
+             WHERE (SELECT count(*) FROM notes WHERE clip = ?2 AND state <> 'done') < ?7
+             ON CONFLICT (key) DO NOTHING",
+            params![key, clip, fingerprint, seconds, text, who, MOST_OPEN],
         );
         if added.map_err(|e| broken(&e))? == 1 {
             tracing::info!(who, clip, id = db.last_insert_rowid(), "a note");
@@ -68,6 +90,11 @@ impl Store {
         let is_same = |old: &Note| (&*old.clip, &old.text, &old.seconds) == (clip, text, seconds);
         if kept.iter().any(is_same) {
             return Ok(());
+        }
+        if kept.is_empty() {
+            tracing::warn!(who, clip, "too many open notes");
+            let words = "Pri tomto videu je priveľa otvorených pripomienok.";
+            return Err(api::Error::Text(words.into()));
         }
         // Silence here would lose what the person wrote.
         tracing::error!(who, clip, "two different notes with the same key");
@@ -171,5 +198,31 @@ mod tests {
         assert_eq!(store.notes("klip").unwrap().iter().map(|n| n.id).collect::<Vec<_>>(), [2, 1]);
         assert_eq!(store.notes("iny").unwrap(), []);
         assert!(store.send_note("klip", "a", &new("", "a")).is_err());
+    }
+
+    #[test]
+    fn there_is_an_end_to_open_notes() {
+        let (_folder, store) = store();
+        for number in 0..MOST_OPEN {
+            store.send_note("klip", "a", &new(&format!("key-{number:04}"), "a")).unwrap();
+        }
+        let over = store.send_note("klip", "a", &new("key-over", "a"));
+        assert!(matches!(over, Err(api::Error::Text(_))), "{over:?}");
+        // One that is there already may come again, and another clip has its own count.
+        store.send_note("klip", "a", &new("key-0000", "a")).unwrap();
+        store.send_note("iny", "a", &new("key-other", "a")).unwrap();
+        store.answer_note(1, "b").unwrap();
+        store.send_note("klip", "a", &new("key-over", "a")).unwrap();
+    }
+
+    #[test]
+    fn an_answer_keeps_its_clip_for_a_day() {
+        let (_folder, store) = store();
+        store.send_note("klip", "a", &new("key-0001", "a")).unwrap();
+        assert_eq!(store.clips_with_notes().unwrap(), ["klip"]);
+        store.answer_note(1, "b").unwrap();
+        assert_eq!(store.clips_with_notes().unwrap(), ["klip"]);
+        store.db().execute("UPDATE notes SET done = '2026-01-01T00:00:00Z'", []).unwrap();
+        assert!(store.clips_with_notes().unwrap().is_empty());
     }
 }

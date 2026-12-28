@@ -77,7 +77,11 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     );
     app.begin()?;
     // The store holds the lock of the folder, so the socket there is ours.
-    let socket = notes::listen(&config.data)?;
+    let socket = notes::listen(&config.data);
+    if let Err(error) = &socket {
+        // The page is for the manager, and it does not need the socket.
+        tracing::error!(%error, "no socket, so `cc-server notes` will not work");
+    }
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         port = config.port,
@@ -93,7 +97,12 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     };
     tokio::select! {
         done = axum::serve(listener, app.clone().router(&config.page)) => done?,
-        done = axum::serve(socket, app.notes_router()) => done?,
+        done = async {
+            match socket {
+                Ok(socket) => axum::serve(socket, app.notes_router()).await,
+                Err(_) => std::future::pending().await,
+            }
+        } => done?,
         // What was on its way is told as unknown at the next start, and the service is asked.
         () = stop => tracing::info!("stopping"),
     }

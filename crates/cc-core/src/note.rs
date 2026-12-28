@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::api::Note;
+use crate::api::{Note, SendNote};
 use crate::rules::{Count, Problem};
 
 /// How far it is with a note that a person has written at a clip.
@@ -89,6 +89,33 @@ pub fn note_problem(text: &str) -> Option<String> {
     let is = text.chars().count();
     if text.trim().is_empty() {
         Some("Napíšte, čo treba zmeniť.".into())
+    } else if is > MOST {
+        Some(Problem::Over(Count { what: "Znaky", is, most: MOST }).words())
+    } else {
+        None
+    }
+}
+
+/// Why the server does not take what a page has sent. Our own page sends nothing of the kind, except
+/// a text that [`note_problem`] names.
+#[must_use]
+pub fn sent_problem(note: &SendNote) -> Option<String> {
+    let is_key = (8..=64).contains(&note.key.chars().count());
+    let is_fingerprint =
+        |print: &String| print.len() == 64 && print.bytes().all(|byte| byte.is_ascii_hexdigit());
+    let is_moment = note.seconds.is_none_or(|seconds| seconds <= 24 * 60 * 60);
+    if !is_key || !is_moment || !note.fingerprint.as_ref().is_none_or(is_fingerprint) {
+        return Some("Pripomienka prišla poškodená. Načítajte stránku znova.".into());
+    }
+    note_problem(&note.text)
+}
+
+/// Why this is no answer to a note.
+#[must_use]
+pub fn answer_problem(text: &str) -> Option<String> {
+    let is = text.chars().count();
+    if text.trim().is_empty() {
+        Some("Odpoveď je prázdna.".into())
     } else if is > MOST {
         Some(Problem::Over(Count { what: "Znaky", is, most: MOST }).words())
     } else {
