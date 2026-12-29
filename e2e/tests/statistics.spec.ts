@@ -51,6 +51,21 @@ test('what YouTube does not give is a dash', async ({ page, clip }) => {
   await expect(part.getByText('Pomlčka znamená, že YouTube toto číslo nedal.')).toBeVisible();
 });
 
+test('a video that YouTube keeps private is not called published', async ({ page, clip }) => {
+  await clip.behave('youtube-read', 'private');
+  await clip.open();
+  await clip.putOut();
+  const card = clip.card('youtube');
+  // The upload has said nothing about it; the reading of the numbers has.
+  await expect(card.locator('.label')).toHaveText('Nahraté, nie je verejné');
+  await expect(card.getByText('Treba ho ešte zverejniť v YouTube Studiu.')).toBeVisible();
+  await fits(page);
+  await page.getByRole('link', { name: 'Všetky klipy' }).click();
+  const line = page.getByRole('listitem').filter({ hasText: clip.title });
+  await expect(line.getByText('Nahraté, nie je verejné')).toBeVisible();
+  await fits(page);
+});
+
 test('a video on another channel is told and is no zero', async ({ page, clip }) => {
   await clip.behave('youtube-read', 'other-channel');
   await clip.open();
