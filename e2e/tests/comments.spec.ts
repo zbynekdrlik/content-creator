@@ -1,0 +1,102 @@
+import type { Page } from '@playwright/test';
+import { expect, fits, test } from './rig';
+
+const talk = (page: Page) => page.getByRole('region', { name: 'Komentáre' });
+const thread = (page: Page, who: string) => talk(page).locator('ul').first().locator(':scope > li').filter({ hasText: who });
+
+test('comments are shown as text, with their answers and a link', async ({ page, clip }) => {
+  await clip.open();
+  const video = await clip.putOut();
+  const second = thread(page, '@divak-dva');
+  // Markup of a stranger is only letters.
+  await expect(second.getByText('<b>Kde</b> nájdem <img src=x> celé video?')).toBeVisible();
+  await expect(talk(page).locator('img, b')).toHaveCount(0);
+  await expect(second.getByText('Je na kanáli 2.')).toBeVisible();
+  await expect(second.getByRole('link', { name: 'Otvoriť na YouTube' }).first()).toHaveAttribute(
+    'href',
+    `https://www.youtube.com/watch?v=${video}&lc=Ug-two-${video}`,
+  );
+  await fits(page);
+});
+
+test('a person answers a comment, once', async ({ page, clip }) => {
+  await clip.open();
+  const video = await clip.putOut();
+  const first = thread(page, '@divak-jeden');
+  await first.getByRole('button', { name: 'Napísať odpoveď' }).click();
+  await expect(first.getByText('Odpoveď uvidia všetci na YouTube pod menom Skúšobný kanál.')).toBeVisible();
+  const press = first.getByRole('button', { name: 'Odpovedať' });
+  await expect(press).toBeDisabled();
+  await first.getByLabel('Vaša odpoveď').fill('  ');
+  await expect(press).toBeDisabled();
+  await first.getByLabel('Vaša odpoveď').fill('Ďakujeme!');
+  await clip.behave('youtube-comments', 'slow');
+  // A nervous finger, before the page could draw the key anew.
+  await press.evaluate((key: HTMLButtonElement) => {
+    key.click();
+    key.click();
+  });
+  await expect(first.getByRole('button', { name: 'Odosiela sa…' })).toBeDisabled();
+  await fits(page);
+  await expect(first.getByText('Odpoveď je na YouTube.')).toBeVisible({ timeout: 15_000 });
+  await clip.behave('youtube-comments', 'good');
+  expect(await clip.replies(video)).toEqual([{ parent: `Ug-one-${video}`, text: 'Ďakujeme!' }]);
+  // It is there now, under our name.
+  await expect(first.getByRole('listitem').filter({ hasText: 'Ďakujeme!' }).getByText('My', { exact: true })).toBeVisible({ timeout: 15_000 });
+});
+
+test('an unknown result is told, and only a person sends it again', async ({ page, clip }) => {
+  await clip.open();
+  const video = await clip.putOut();
+  const first = thread(page, '@divak-jeden');
+  await first.getByRole('button', { name: 'Napísať odpoveď' }).click();
+  await first.getByLabel('Vaša odpoveď').fill('Vidíme sa v nedeľu.');
+  await clip.behave('youtube-comments', 'broken');
+  await first.getByRole('button', { name: 'Odpovedať' }).click();
+  await expect(first.getByText('Nevieme, či odpoveď vyšla. Pozrite sa na YouTube pod tento komentár.')).toBeVisible();
+  await expect(first.getByRole('button', { name: 'Odpovedať' })).toHaveCount(0);
+  await expect(first.getByLabel('Vaša odpoveď')).not.toBeEditable();
+  await clip.behave('youtube-comments', 'good');
+  // Also whoever loads the page anew knows it.
+  await page.reload();
+  await expect(first.getByText('nevieme, či vyšla. Pozrite sa na YouTube.')).toBeVisible();
+  expect(await clip.replies(video)).toEqual([]);
+  await first.getByRole('button', { name: 'Napísať odpoveď' }).click();
+  await first.getByLabel('Vaša odpoveď').fill('Vidíme sa v nedeľu.');
+  await first.getByRole('button', { name: 'Odpovedať' }).click();
+  await expect(first.getByText('Odpoveď je na YouTube.')).toBeVisible();
+  expect(await clip.replies(video)).toHaveLength(1);
+  await expect(first.getByText('nevieme, či vyšla')).toHaveCount(0);
+});
+
+test('a refusal says why, and the text stays', async ({ page, clip }) => {
+  await clip.open();
+  const video = await clip.putOut();
+  const first = thread(page, '@divak-jeden');
+  await first.getByRole('button', { name: 'Napísať odpoveď' }).click();
+  await first.getByLabel('Vaša odpoveď').fill('Ďakujeme!');
+  await clip.behave('youtube-comments', 'refuse');
+  await first.getByRole('button', { name: 'Odpovedať' }).click();
+  await expect(first.getByText('YouTube odpoveď odmietol.')).toBeVisible();
+  await expect(first.getByLabel('Vaša odpoveď')).toHaveValue('Ďakujeme!');
+  await expect(first.getByLabel('Vaša odpoveď')).toBeEditable();
+  expect(await clip.replies(video)).toEqual([]);
+});
+
+for (const [mode, words] of [
+  ['off', 'Komentáre sú pri tomto videu na YouTube vypnuté.'],
+  ['quota', 'Komentáre znova ukáže po 9. hodine ráno.'],
+  ['missing', 'Video je asi súkromné alebo zmazané.'],
+  ['empty', 'Zatiaľ tu nie je žiadny komentár.'],
+  ['other-channel', 'Video nie je na pripojenom kanáli'],
+]) {
+  test(`without comments the reason is told: ${mode}`, async ({ page, clip }) => {
+    await clip.behave('youtube-comments', mode);
+    await clip.open();
+    await clip.putOut();
+    await expect(talk(page).getByText(words)).toBeVisible();
+    await expect(talk(page).getByRole('button', { name: 'Napísať odpoveď' })).toHaveCount(0);
+    // The numbers are there all the same.
+    await expect(page.getByRole('region', { name: 'Štatistiky' }).locator('.tile')).toHaveCount(5);
+  });
+}

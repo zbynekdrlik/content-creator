@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { type Locator, type Page, expect, test as base } from '@playwright/test';
 
@@ -11,7 +11,22 @@ export const withoutAccounts = process.env.E2E_WITHOUT_ACCOUNTS!;
 export const toConnect = process.env.E2E_CONNECT!;
 let number = 0;
 
+const toConnectAt = (name: string) => join(process.env.E2E_FOLDER!, 'accounts-to-connect', name);
+
+/** A login to YouTube; the fake knows only `fake-refresh-0`. */
+export const putLogin = (refresh: string) => {
+  const { web } = JSON.parse(readFileSync(toConnectAt('youtube-client.json'), 'utf8'));
+  writeFileSync(toConnectAt('youtube.json'), JSON.stringify({ ...web, refresh_token: refresh }));
+};
+
+/** There nothing is connected any more. */
+export const removeLogins = () => {
+  for (const name of ['youtube', 'youtube-read', 'youtube-comments']) rmSync(toConnectAt(`${name}.json`), { force: true });
+};
+
 export const SERVICES = ['instagram', 'facebook', 'youtube', 'tiktok'] as const;
+/** What else the fake plays. */
+const OTHERS = ['google', 'youtube-read', 'youtube-comments'] as const;
 type Service = (typeof SERVICES)[number];
 const NAMES = { instagram: 'Instagram', facebook: 'Facebook', youtube: 'YouTube Shorts', tiktok: 'TikTok' };
 
@@ -85,10 +100,30 @@ export class Clip {
     );
   }
 
-  async behave(service: Service | 'google', mode: string): Promise<void> {
+  /** What is out of our answers to the comments of this video. */
+  async replies(video: string): Promise<{ parent: string; text: string }[]> {
+    const all = await (await this.page.request.get(`${fake}/fake/replies`)).json();
+    return all.filter((reply: { parent: string }) => reply.parent.endsWith(`-${video}`));
+  }
+
+  /** Publishes the clip on YouTube and says the id of the video. */
+  async putOut(): Promise<string> {
+    const card = this.card('youtube');
+    await card.getByRole('button', { name: 'Zverejniť' }).click();
+    const link = await card.getByRole('link', { name: 'Otvoriť na YouTube' }).getAttribute('href');
+    return link!.split('/').pop()!;
+  }
+
+  async behave(service: Service | (typeof OTHERS)[number], mode: string): Promise<void> {
     const answer = await this.page.request.post(`${fake}/fake/${service}/${mode}`);
     expect(answer.ok()).toBe(true);
   }
+}
+
+/** Nothing is wider than the screen. */
+export async function fits(page: Page) {
+  const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  expect(over).toBeLessThanOrEqual(0);
 }
 
 /** `cc-server notes`, as the session runs it. */
@@ -120,7 +155,7 @@ export const test = base.extend<{ clip: Clip; said: string[]; allow: (line: RegE
   },
   clip: async ({ page }, use) => {
     const clip = new Clip(page);
-    for (const service of [...SERVICES, 'google'] as const) await clip.behave(service, 'good');
+    for (const service of [...SERVICES, ...OTHERS]) await clip.behave(service, 'good');
     await use(clip);
   },
 });

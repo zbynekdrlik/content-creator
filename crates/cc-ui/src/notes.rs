@@ -65,7 +65,7 @@ fn keep(slug: &str, draft: &Draft) {
 }
 
 /// Only has to differ from every other one.
-fn new_key() -> String {
+pub fn new_key() -> String {
     let part = || (js_sys::Math::random() * f64::from(u32::MAX)) as u32;
     format!("{:x}-{:08x}{:08x}", js_sys::Date::now() as u64, part(), part())
 }
