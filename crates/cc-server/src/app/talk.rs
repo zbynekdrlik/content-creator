@@ -95,37 +95,3 @@ pub async fn reply(
     let came = tokio::time::timeout(WAIT, sending).await;
     Ok(Json(came.ok().and_then(Result::ok).unwrap_or(Replied::Unknown)))
 }
-
-#[cfg(test)]
-mod tests {
-    use cc_core::talk::{Comment, Thread};
-
-    use super::*;
-
-    fn comment(id: &str, is_ours: bool, when: &str) -> Comment {
-        let (link, who, text) = (String::new(), String::new(), String::new());
-        Comment { id: id.into(), link, who, is_ours, text, when: when.into(), likes: None }
-    }
-
-    #[test]
-    fn an_answer_that_is_there_is_not_unclear_any_more() {
-        for (is_ours, when, is_unclear) in [
-            (true, "2026-12-29T10:00:03Z", false),
-            (true, "2026-12-29T09:59:30Z", false),
-            // Another one of ours from before, and one of somebody else.
-            (true, "2026-12-29T08:00:00Z", true),
-            (false, "2026-12-29T10:00:03Z", true),
-        ] {
-            let thread = Thread {
-                first: comment("Ug", false, "2026-12-01T10:00:00Z"),
-                replies: vec![comment("Ug.1", is_ours, when)],
-                is_more: false,
-                can_reply: true,
-                unclear: None,
-            };
-            let mut given = Given { list: vec![thread], is_more: false };
-            mark(&mut given, vec![("Ug".into(), "2026-12-29T10:00:00Z".into())]);
-            assert_eq!(given.list[0].unclear.is_some(), is_unclear, "{when}");
-        }
-    }
-}

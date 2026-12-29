@@ -95,9 +95,10 @@ async fn an_unknown_result_is_told_and_nothing_is_sent_again() {
     }
     assert_eq!(rig.fake.replies().len(), 1);
     assert_eq!(audit(&rig)[1].what, "reply: unknown");
-    // Once the answer is seen there, nothing is unclear.
+    // One of ours is seen there, and it may be another one. Only a person can say which it is.
     rig.fake.behave("youtube-comments", Mode::Good);
-    assert_eq!(given(&rig).await.list[0].unclear, None);
+    let first = given(&rig).await.list.remove(0);
+    assert!(first.replies[0].is_ours && first.unclear.is_some());
 }
 
 #[tokio::test]
