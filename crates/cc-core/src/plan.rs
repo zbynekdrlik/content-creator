@@ -194,7 +194,7 @@ impl Stop {
                 "Podľa tohto plánu už nič nevyjde. Zrušte ho, pozrite si nový text a naplánujte znova."
             }
             Self::Note => {
-                "Preto nič nevyjde. Keď bude vybavená a video aj text ostanú rovnaké, plán znova platí. Ak chcete zverejniť túto verziu aj tak, zrušte plán a naplánujte ju znova."
+                "Preto nič nevyjde. Keď bude vybavená do naplánovaného času a video aj text ostanú rovnaké, plán znova platí. Ak chcete zverejniť túto verziu aj tak, zrušte plán a naplánujte ju znova."
             }
             Self::TooLate => "Samo už nič nevyjde. Zrušte plán a rozhodnite, čo ďalej.",
             _ if is_due => "Skúšame to ďalej, najneskôr 2 hodiny po naplánovanom čase.",
@@ -274,6 +274,9 @@ mod tests {
         {
             assert!(!stop.is_over() && !stop.advice(false).contains("už nič"), "{stop:?}");
         }
+        let note = Stop::Note.advice(false);
+        let told = "Keď bude vybavená do naplánovaného času a video aj text ostanú rovnaké, plán znova platí.";
+        assert!(note.contains(told), "{note}");
         assert!(Stop::NoVideo.advice(true).contains("Skúšame to ďalej"));
     }
 

@@ -62,7 +62,7 @@ test('a second press is refused, also from another window', async ({ page, clip,
   await expect(clip.card('youtube', other).getByText('Zverejňuje sa…')).toBeVisible();
   await expect(clip.card('youtube', other).getByRole('button', { name: 'Zverejniť' })).toHaveCount(0);
   // And a window that did not hear is refused by the server.
-  const press = () => page.request.post(`/api/clips/${clip.slug}/youtube/publish`, { data: { seen, fingerprint } });
+  const press = () => page.request.post(`/api/clips/${clip.slug}/youtube/publish`, { data: { seen, fingerprint, seen_note: 0 } });
   const during = await press();
   expect([during.status(), await during.json()]).toEqual([409, { why: 'state', what: 'alreadypublishing' }]);
   await expect(card.getByText('Zverejnené', { exact: true })).toBeVisible({ timeout: 15_000 });

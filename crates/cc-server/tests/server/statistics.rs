@@ -214,7 +214,7 @@ async fn why_there_are_no_numbers_is_told() {
 async fn a_fault_of_one_clip_is_not_told_of_another() {
     let rig = rig().await;
     put_clip(rig.folder.path(), "druhy-klip");
-    let press = json!({ "seen": proposal(), "fingerprint": FINGERPRINT });
+    let press = json!({ "seen": proposal(), "fingerprint": FINGERPRINT, "seen_note": 0 });
     rig.ask(Method::POST, "/api/clips/druhy-klip/youtube/publish", &press).await;
     let second = async || get(&rig, "clips/druhy-klip/statistics").await;
     while second().await.clips.is_empty() {

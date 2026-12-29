@@ -40,7 +40,8 @@ async fn say(rig: &Rig, what: &str, body: &Value) -> (StatusCode, Value) {
 }
 
 fn wish(at: DateTime) -> Value {
-    json!({ "seen": proposal(), "fingerprint": FINGERPRINT, "at": at, "visibility": "public" })
+    json!({ "seen": proposal(), "fingerprint": FINGERPRINT, "at": at, "visibility": "public",
+            "seen_note": 0 })
 }
 
 async fn plan(rig: &Rig) -> Option<Plan> {
@@ -49,7 +50,11 @@ async fn plan(rig: &Rig) -> Option<Plan> {
 
 /// Plans the clip on YouTube in so many seconds and says the number of the plan.
 async fn planned(rig: &Rig, seconds: i64) -> i64 {
-    let (status, told) = say(rig, "plan", &wish(wall(seconds))).await;
+    let mut wish = wish(wall(seconds));
+    // As the page does: with the newest note that it shows.
+    let clip = rig.ask(Method::GET, &format!("/api/clips/{CLIP}"), &json!(null)).await.1;
+    wish["seen_note"] = json!(clip["notes"][0]["id"].as_i64().unwrap_or(0));
+    let (status, told) = say(rig, "plan", &wish).await;
     assert_eq!(status, StatusCode::OK, "{told}");
     plan(rig).await.unwrap().number
 }
@@ -177,11 +182,12 @@ async fn a_moved_plan_goes_out_at_the_new_time() {
     rig.app.begin_plans();
     let number = planned(&rig, 5 * HOUR).await;
     // Sooner, so the one that sleeps has to be woken.
-    let earlier = json!({ "plan": number, "at": wall(HOUR) });
+    let earlier = json!({ "plan": number, "at": wall(HOUR), "seen_note": 0 });
     assert_eq!(say(&rig, "plan/move", &earlier).await.0, StatusCode::OK);
     // A window that still shows the first time.
     assert_eq!(why(say(&rig, "plan/move", &earlier).await.1), refused(Refusal::OldPlan));
-    let past = json!({ "plan": plan(&rig).await.unwrap().number, "at": wall(-HOUR) });
+    let past =
+        json!({ "plan": plan(&rig).await.unwrap().number, "at": wall(-HOUR), "seen_note": 0 });
     assert_eq!(say(&rig, "plan/move", &past).await.0, StatusCode::UNPROCESSABLE_ENTITY);
     go(&rig, HOUR + 1);
     until("it is out", async || rig.post(YOUTUBE).await.state == State::Published).await;
@@ -199,8 +205,10 @@ async fn after_the_publishing_has_begun_a_plan_is_not_cancelled() {
     go(&rig, HOUR + 1);
     until("it has begun", async || rig.post(YOUTUBE).await.state == State::Publishing).await;
     let on_its_way = refused(Refusal::AlreadyPublishing);
-    let (cancel, shift) =
-        (json!({ "plan": number }), json!({ "plan": number, "at": wall(9 * HOUR) }));
+    let (cancel, shift) = (
+        json!({ "plan": number }),
+        json!({ "plan": number, "at": wall(9 * HOUR), "seen_note": 0 }),
+    );
     assert_eq!(why(say(&rig, "plan/cancel", &cancel).await.1), on_its_way);
     assert_eq!(why(say(&rig, "plan/move", &shift).await.1), on_its_way);
     assert_eq!(rig.result(YOUTUBE).await.state, State::Published);
@@ -501,7 +509,7 @@ async fn a_note_that_is_newer_than_the_plan_stops_it() {
     assert!(why_not(&rig).await.contains("pribudla pripomienka"));
     // Another time does not make the plan newer than the note.
     let number = plan(&rig).await.unwrap().number;
-    let later = json!({ "plan": number, "at": wall(HOUR + 60) });
+    let later = json!({ "plan": number, "at": wall(HOUR + 60), "seen_note": 1 });
     assert_eq!(say(&rig, "plan/move", &later).await.0, StatusCode::OK);
     assert!(why_not(&rig).await.contains("pribudla pripomienka"));
     go(&rig, HOUR + 61);
@@ -545,7 +553,7 @@ async fn a_plan_of_what_was_changed_is_not_moved() {
         let rig = Rig::new().await;
         let number = planned(&rig, HOUR).await;
         std::fs::write(rig.folder.path().join("clips").join(CLIP).join(file), new).unwrap();
-        let shift = json!({ "plan": number, "at": wall(2 * HOUR) });
+        let shift = json!({ "plan": number, "at": wall(2 * HOUR), "seen_note": 0 });
         let (status, refused) = say(&rig, "plan/move", &shift).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{file}");
         let words = why(refused).words();
@@ -636,7 +644,7 @@ async fn an_earlier_time_wakes_the_one_that_publishes() {
     rig.app.begin_plans();
     let number = planned(&rig, 5 * HOUR).await;
     a_while().await;
-    let earlier = json!({ "plan": number, "at": wall(2) });
+    let earlier = json!({ "plan": number, "at": wall(2), "seen_note": 0 });
     assert_eq!(say(&rig, "plan/move", &earlier).await.0, StatusCode::OK);
     until("it is out", async || rig.post(YOUTUBE).await.state == State::Published).await;
 }
@@ -660,4 +668,96 @@ async fn the_notes_tell_the_time_of_a_plan() {
     }
     say(&rig, "plan/cancel", &json!({ "plan": number })).await;
     assert_eq!(told("").await, json!(null));
+}
+
+/// What an old page sends: it was loaded before the note was written.
+fn old_page(number: i64) -> [(&'static str, Value); 3] {
+    let press = json!({ "seen": proposal(), "fingerprint": FINGERPRINT, "seen_note": 0 });
+    let shift = json!({ "plan": number, "at": wall(2 * HOUR), "seen_note": 0 });
+    [("publish", press), ("plan", wish(wall(HOUR))), ("plan/move", shift)]
+}
+
+#[tokio::test]
+async fn a_note_that_the_person_has_not_seen_stops_every_way_out() {
+    let rig = Rig::new().await;
+    send_note(&rig, "key-0001").await;
+    let [publish, make, _] = old_page(0);
+    for (what, body) in [&publish, &make] {
+        let (status, told) = say(&rig, what, body).await;
+        assert_eq!((status, &told["what"]), (StatusCode::CONFLICT, &json!("unseennote")), "{what}");
+    }
+    let words = why(say(&rig, "plan", &make.1).await.1).words();
+    assert_eq!(words, "Medzitým pribudla pripomienka. Prečítajte si ju a rozhodnite sa znova.");
+    let post = rig.post(YOUTUBE).await;
+    assert_eq!((post.state, post.attempt, post.plan), (State::Draft, 0, None));
+
+    // A person who has seen it may plan; and one more note comes before the move.
+    let number = planned(&rig, HOUR).await;
+    send_note(&rig, "key-0002").await;
+    let mut shift = json!({ "plan": number, "at": wall(2 * HOUR), "seen_note": 1 });
+    let (status, told) = say(&rig, "plan/move", &shift).await;
+    assert_eq!((status, &told["what"]), (StatusCode::CONFLICT, &json!("unseennote")));
+    assert_eq!(plan(&rig).await.unwrap().number, number);
+    // With the note before the eyes it can be moved, and is stopped still.
+    shift["seen_note"] = json!(2);
+    assert_eq!(say(&rig, "plan/move", &shift).await.0, StatusCode::OK);
+    assert!(why_not(&rig).await.contains("pribudla pripomienka"));
+    assert_eq!(rig.fake.published(), []);
+}
+
+#[tokio::test]
+async fn a_page_that_says_nothing_about_notes_is_refused() {
+    let rig = Rig::new().await;
+    let number = planned(&rig, HOUR).await;
+    let [publish, make, shift] = old_page(number);
+    let refused = async |(what, mut body): (&str, Value)| {
+        body.as_object_mut().unwrap().remove("seen_note");
+        let answer = say(&rig, what, &body).await;
+        assert_eq!(answer.0, StatusCode::UNPROCESSABLE_ENTITY, "{what}");
+    };
+    refused(shift).await;
+    say(&rig, "plan/cancel", &json!({ "plan": number })).await;
+    refused(publish).await;
+    refused(make).await;
+    assert_eq!(rig.post(YOUTUBE).await.attempt, 0);
+}
+
+/// An answered one asks for nothing any more.
+#[tokio::test]
+async fn an_answered_note_stops_nobody() {
+    let rig = Rig::new().await;
+    send_note(&rig, "key-0001").await;
+    answer_note(&rig, 1).await;
+    assert_eq!(rig.press(YOUTUBE, &proposal()).await.0, StatusCode::OK);
+    assert_eq!(rig.result(YOUTUBE).await.state, State::Published);
+}
+
+/// A page cannot have seen a note that nobody has written yet.
+#[tokio::test]
+async fn a_note_of_the_future_is_not_seen() {
+    let rig = Rig::new().await;
+    let mut wish = wish(wall(HOUR));
+    wish["seen_note"] = json!(1000);
+    assert_eq!(say(&rig, "plan", &wish).await.0, StatusCode::OK);
+    send_note(&rig, "key-0001").await;
+    assert!(why_not(&rig).await.contains("pribudla pripomienka"));
+}
+
+/// Either the note was first, and nothing has begun, or the press was.
+#[tokio::test]
+async fn a_note_in_the_moment_of_the_press_is_before_or_after_it() {
+    for _ in 0..20 {
+        let rig = Rig::new().await;
+        let text = proposal();
+        let ((status, told), ()) =
+            tokio::join!(rig.press(YOUTUBE, &text), send_note(&rig, "key-0001"));
+        let post = rig.result(YOUTUBE).await;
+        if status == StatusCode::OK {
+            assert_eq!((post.state, post.attempt), (State::Published, 1));
+        } else {
+            assert_eq!(told["what"], "unseennote");
+            assert_eq!((post.state, post.attempt), (State::Draft, 0));
+            assert_eq!(rig.fake.published(), []);
+        }
+    }
 }

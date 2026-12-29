@@ -58,6 +58,8 @@ pub fn Card(
     is_new: Memo<bool>,
     /// Somebody wants something changed at the clip, and it is not done yet.
     has_open_note: Memo<bool>,
+    /// The id of the newest note on the page, or 0.
+    newest_note: Memo<i64>,
 ) -> impl IntoView {
     let told = expect_context::<Told>();
     let unsaved = expect_context::<Unsaved>();
@@ -203,6 +205,8 @@ pub fn Card(
     });
     let confirm = Callback::new(move |at: DateTime| {
         let Some(choosing) = choosing.get_untracked() else { return };
+        // What the person sees at this moment.
+        let seen_note = newest_note.get_untracked();
         if !begin() {
             return;
         }
@@ -210,12 +214,19 @@ pub fn Card(
             let slug = slug.get_value();
             answered(match choosing {
                 Choosing::New => {
-                    let seen = draft.with_untracked(|draft| draft.now.clone());
-                    let watched = watched.get_untracked().unwrap_or_default();
-                    let seen_by = visibility.get_untracked();
-                    server::plan(&slug, service, seen, watched, at, seen_by).await
+                    let plan = api::MakePlan {
+                        seen: draft.with_untracked(|draft| draft.now.clone()),
+                        fingerprint: watched.get_untracked().unwrap_or_default(),
+                        at,
+                        visibility: visibility.get_untracked(),
+                        seen_note,
+                    };
+                    server::plan(&slug, service, &plan).await
                 }
-                Choosing::Move(plan) => server::move_plan(&slug, service, plan, at).await,
+                Choosing::Move(plan) => {
+                    let shift = api::MovePlan { plan, at, seen_note };
+                    server::move_plan(&slug, service, &shift).await
+                }
             });
         });
     });
@@ -237,7 +248,7 @@ pub fn Card(
                 choosing.set(None);
             });
             view! {
-                <Choose service choosing=now from has_open_note is_off=is_busy confirm back />
+                <Choose service choosing=now from has_open_note newest_note is_off=is_busy confirm back />
             }
         })
     };
@@ -245,18 +256,25 @@ pub fn Card(
     // can be published, the next press begins anew.
     let is_asked = RwSignal::new(false);
     Effect::new(move |_| {
+        // The question was about the notes that were there.
+        newest_note.track();
+        is_asked.set(false);
+    });
+    Effect::new(move |_| {
         if !has_open_note.get() || !can_press.get() || !is_open.get() {
             is_asked.set(false);
         }
     });
     let publish = move || {
+        // What the person sees at this moment.
+        let seen_note = newest_note.get_untracked();
         if !begin() {
             return;
         }
         spawn_local(async move {
             let seen = draft.with_untracked(|draft| draft.now.clone());
             let watched = watched.get_untracked().unwrap_or_default();
-            answered(server::press(&slug.get_value(), service, seen, watched).await);
+            answered(server::press(&slug.get_value(), service, seen, watched, seen_note).await);
         });
     };
     let press = move |_| {

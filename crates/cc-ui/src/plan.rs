@@ -38,6 +38,8 @@ pub fn Choose(
     /// Where the fields begin.
     from: Option<DateTime>,
     has_open_note: Memo<bool>,
+    /// The id of the newest one on the page.
+    newest_note: Memo<i64>,
     #[prop(into)] is_off: Signal<bool>,
     confirm: Callback<DateTime>,
     back: Callback<()>,
@@ -63,7 +65,7 @@ pub fn Choose(
             .into_any()
         }
     };
-    // The same question as before a press. Another time is another answer.
+    // The same question as before a press. It is about this time and the notes that are there.
     let is_asked = RwSignal::new(false);
     Effect::new(move |_| {
         if !has_open_note.get() {
@@ -72,6 +74,7 @@ pub fn Choose(
     });
     Effect::new(move |_| {
         at.track();
+        newest_note.track();
         is_asked.set(false);
     });
     let sure = move || {
