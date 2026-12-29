@@ -10,7 +10,6 @@ use cc_core::api::{self, Visibility};
 use cc_core::stats::Reader;
 use cc_core::talk::{Comments, Given, Replied, SendReply, Talk, sent_reply_problem};
 use cc_publish::{LONGEST_REPLY, ReadVideo};
-use jiff::Timestamp;
 
 use super::statistics::{YOUTUBE, id_of};
 use super::{Answer, App, Who};
@@ -22,20 +21,11 @@ const WAIT: Duration = Duration::from_secs(60);
 // So the end is known before that, and the page is told the truth.
 const _: () = assert!(LONGEST_REPLY.as_secs() + 5 <= WAIT.as_secs());
 
-/// Says at each comment that an answer of ours may be there or not. When an answer of ours is there
-/// since the press, it is out.
+/// Says at each comment that an answer of ours may be there or not. That one of ours is there proves
+/// nothing: it may be another one, from here or from YouTube itself.
 fn mark(given: &mut Given, unclear: Vec<(String, String)>) {
     for (comment, pressed) in unclear {
-        let Some(thread) = given.list.iter_mut().find(|one| one.first.id == comment) else {
-            continue;
-        };
-        let at = |when: &str| when.parse::<Timestamp>().ok();
-        // The clocks may differ a little.
-        let since = at(&pressed).map(|at| at.saturating_sub(jiff::SignedDuration::from_mins(1)));
-        let is_out = thread.replies.iter().any(|reply| {
-            reply.is_ours && matches!((at(&reply.when), &since), (Some(when), Some(Ok(since))) if when >= *since)
-        });
-        if !is_out {
+        if let Some(thread) = given.list.iter_mut().find(|one| one.first.id == comment) {
             thread.unclear = Some(pressed);
         }
     }
