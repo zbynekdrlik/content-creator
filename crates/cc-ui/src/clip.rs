@@ -52,6 +52,8 @@ pub fn ClipPage(slug: String) -> impl IntoView {
     let has_open_note = Memo::new(move |_| {
         notes.with(|all| NoteState::of_all(all).is_some_and(NoteState::is_open))
     });
+    // They come with the newest first.
+    let newest_note = Memo::new(move |_| notes.with(|all| all.first().map_or(0, |note| note.id)));
     let stands = RwSignal::new(0);
     let is_out = Memo::new(move |_| {
         let post = clip.with(|clip| find(clip.as_ref(), Service::Youtube));
@@ -124,7 +126,7 @@ pub fn ClipPage(slug: String) -> impl IntoView {
                     {move || {
                         let cards = services.get().into_iter().map(|service| {
                             let post = Memo::new(move |_| clip.with(|clip| find(clip.as_ref(), service)));
-                            view! { <Card slug=slug.get_value() service post watched is_new has_open_note /> }
+                            view! { <Card slug=slug.get_value() service post watched is_new has_open_note newest_note /> }
                         });
                         cards.collect_view()
                     }}

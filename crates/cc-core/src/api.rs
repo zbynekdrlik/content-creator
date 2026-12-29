@@ -165,6 +165,8 @@ pub struct MakePlan {
     pub at: DateTime,
     /// Who will see the video, as the page has said it.
     pub visibility: Visibility,
+    /// As in [`Press`].
+    pub seen_note: i64,
 }
 
 /// `POST /api/clips/{slug}/{service}/plan/move`
@@ -172,6 +174,8 @@ pub struct MakePlan {
 pub struct MovePlan {
     pub plan: i64,
     pub at: DateTime,
+    /// As in [`Press`]. It does not make the plan newer than the note.
+    pub seen_note: i64,
 }
 
 /// `POST /api/clips/{slug}/{service}/plan/cancel`
@@ -195,6 +199,10 @@ pub struct Press {
     pub seen: Text,
     /// Of the video that the person has watched.
     pub fingerprint: String,
+    /// The id of the newest note of the clip on the page, or 0. Over an open one that is newer nothing
+    /// is published, planned or moved: the person has not read it. This has no default, so that
+    /// silence is never taken for "seen".
+    pub seen_note: i64,
 }
 
 /// `POST /api/clips/{slug}/{service}/looked`
@@ -434,6 +442,9 @@ impl Error {
             Self::State(Refusal::NothingToConfirm) => "Stav klipu sa medzitým zmenil.".into(),
             Self::State(Refusal::Planned) => "Klip je naplánovaný. Najprv zrušte plán.".into(),
             Self::State(Refusal::OpenNote) => Stop::Note.words(),
+            Self::State(Refusal::UnseenNote) => {
+                "Medzitým pribudla pripomienka. Prečítajte si ju a rozhodnite sa znova.".into()
+            }
             Self::State(Refusal::OldPlan) => {
                 "Tento plán už neplatí, medzitým sa zmenil. Pozrite si, ako je na tom teraz.".into()
             }

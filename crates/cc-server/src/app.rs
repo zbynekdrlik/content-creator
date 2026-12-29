@@ -672,13 +672,18 @@ async fn press(
     State(app): State<App>,
     Extension(Who(who)): Extension<Who>,
     Path((slug, service)): Path<(String, String)>,
-    Json(api::Press { seen, fingerprint }): Json<api::Press>,
+    Json(api::Press { seen, fingerprint, seen_note }): Json<api::Press>,
 ) -> Answer<api::Clip> {
     let (found, service, proposal) = app.find(&slug, &service)?;
     app.can_go_out(service, &seen)?;
     // From here to the end of the upload it is this open file, whatever lies in its place later.
     let (video, found) = app.watched(found, &fingerprint).await?;
-    let row = app.0.store.press(Of { clip: &slug, service, proposal: &proposal }, &who, &seen)?;
+    let row = app.0.store.press(
+        Of { clip: &slug, service, proposal: &proposal },
+        &who,
+        &seen,
+        seen_note,
+    )?;
     app.tell(&slug);
     // From here on it goes out, also when the person closes the page.
     let attempt = Attempt { clip: slug, service, number: row.attempt };

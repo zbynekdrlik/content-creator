@@ -37,6 +37,8 @@ pub enum Refusal {
     Planned,
     /// A note is newer than the plan and not answered yet.
     OpenNote,
+    /// There is an open note that the page has not shown to the person.
+    UnseenNote,
     /// This is about a plan that does not wait any more, or was moved.
     OldPlan,
 }

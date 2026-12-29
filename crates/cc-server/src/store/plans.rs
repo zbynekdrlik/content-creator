@@ -7,7 +7,7 @@ use cc_core::{Refusal, Service, Text, api};
 use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension as _, Row as Line, TransactionBehavior, params};
 
-use super::{A_DAY, About, Of, Row, Store, begin_attempt, broken, read};
+use super::{A_DAY, About, Of, Row, Store, all_notes_seen, begin_attempt, broken, read};
 
 /// What a person has planned.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,6 +35,8 @@ pub struct Seen<'a> {
     pub text: &'a Text,
     pub fingerprint: &'a str,
     pub visibility: Visibility,
+    /// The id of the newest note on the page.
+    pub note: i64,
 }
 
 const COLUMNS: &str =
@@ -201,12 +203,13 @@ impl Store {
     /// Only for a person at the page.
     ///
     /// # Errors
-    /// When the clip cannot be pressed, waits already, or its text is not the one that was seen.
+    /// When the clip cannot be pressed, waits already, its text is not the one that was seen, or there
+    /// is a note that was not.
     pub fn make_plan(
         &self,
         of: Of,
         who: &str,
-        Seen { text: seen, fingerprint, visibility }: Seen,
+        Seen { text: seen, fingerprint, visibility, note }: Seen,
         at: Timestamp,
     ) -> Result<(), api::Error> {
         let mut new = Plan {
@@ -227,10 +230,11 @@ impl Store {
         };
         self.plans(|db| {
             is_free(db, of)?;
-            // Whoever plans now knows of the notes that are there.
+            all_notes_seen(db, of.clip, note)?;
+            // Nobody has seen a note that is not written yet.
             let last = "SELECT ifnull(max(id), 0) FROM notes WHERE clip = ?";
-            let last = db.query_row(last, [of.clip], |row| row.get(0));
-            new.after_note = last.map_err(|e| broken(&e))?;
+            let last: rusqlite::Result<i64> = db.query_row(last, [of.clip], |row| row.get(0));
+            new.after_note = last.map_err(|e| broken(&e))?.min(note);
             // Nothing of the post is written: that is for the attempt.
             begin_attempt(&mut read(db, of).map_err(|e| broken(&e))?, seen)?;
             put(db, &new)
@@ -242,16 +246,18 @@ impl Store {
     /// Another time for the same video and text. A note that stops the plan still does.
     ///
     /// # Errors
-    /// When this plan does not wait any more.
+    /// When this plan does not wait any more, or there is a note that the person has not seen.
     pub fn move_plan(
         &self,
         of: Of,
         who: &str,
         number: i64,
         at: Timestamp,
+        seen_note: i64,
     ) -> Result<(), api::Error> {
         self.plans(|db| {
             let new = Plan { at, who: who.into(), ..wanted(db, of, number)? };
+            all_notes_seen(db, of.clip, seen_note)?;
             put(db, &new)
                 .and_then(|_| audit(db, &new, who, "plan: moved", None))
                 .map_err(|e| broken(&e))
@@ -376,7 +382,7 @@ mod tests {
     }
 
     fn seen(text: &Text) -> Seen<'_> {
-        Seen { text, fingerprint: "f", visibility: Visibility::Public }
+        Seen { text, fingerprint: "f", visibility: Visibility::Public, note: 0 }
     }
 
     fn text(text: &str) -> Text {
@@ -434,7 +440,7 @@ mod tests {
             std::thread::scope(|scope| {
                 scope.spawn(|| count(store.take_plan(of(&one), number, at(1)).is_ok()));
                 scope.spawn(|| count(store.cancel_plan(of(&one), "Eva", number, at(1)).is_ok()));
-                scope.spawn(|| count(store.move_plan(of(&one), "Eva", number, at(60)).is_ok()));
+                scope.spawn(|| count(store.move_plan(of(&one), "Eva", number, at(60), 0).is_ok()));
             });
             assert_eq!(good.into_inner(), 1);
         }
@@ -445,7 +451,7 @@ mod tests {
         let (_folder, store, one, number) = planned();
         store.take_plan(of(&one), number, at(0)).unwrap();
         assert_eq!(store.cancel_plan(of(&one), "Jana", number, at(1)), Err(ON_ITS_WAY));
-        assert_eq!(store.move_plan(of(&one), "Jana", number, at(60)), Err(ON_ITS_WAY));
+        assert_eq!(store.move_plan(of(&one), "Jana", number, at(60), 0), Err(ON_ITS_WAY));
         assert_eq!(store.miss_plan(of(&one), number, "x", at(1)), Err(ON_ITS_WAY));
     }
 
@@ -484,24 +490,24 @@ mod tests {
     fn while_a_plan_waits_nothing_else_happens_to_the_clip() {
         let (_folder, store, one, number) = planned();
         assert_eq!(store.save(of(&one), "a", &one, text("b")), Err(PLANNED));
-        assert_eq!(store.press(of(&one), "a", &one), Err(PLANNED));
+        assert_eq!(store.press(of(&one), "a", &one, 0), Err(PLANNED));
         assert_eq!(store.make_plan(of(&one), "a", seen(&one), at(9)), Err(PLANNED));
         // Another service has nothing to do with it.
         let youtube = Of { service: Service::Youtube, ..of(&one) };
-        assert!(store.press(youtube, "a", &one).is_ok());
+        assert!(store.press(youtube, "a", &one, 0).is_ok());
         store.cancel_plan(of(&one), "Eva", number, at(-1)).unwrap();
         assert_eq!(store.plan("klip", Service::Instagram), Ok(None));
         assert_eq!(store.cancel_plan(of(&one), "Eva", number, at(-1)), Err(OLD));
         assert_eq!(store.take_plan(of(&one), number, at(0)), Err(OLD));
-        assert!(store.press(of(&one), "a", &one).is_ok());
+        assert!(store.press(of(&one), "a", &one, 0).is_ok());
     }
 
     #[test]
     fn a_moved_plan_is_another_one() {
         let (_folder, store, one, number) = planned();
-        store.move_plan(of(&one), "Eva", number, at(60)).unwrap();
+        store.move_plan(of(&one), "Eva", number, at(60), 0).unwrap();
         for old in [
-            store.move_plan(of(&one), "a", number, at(70)),
+            store.move_plan(of(&one), "a", number, at(70), 0),
             store.cancel_plan(of(&one), "a", number, at(0)),
             store.miss_plan(of(&one), number, "x", at(0)),
         ] {

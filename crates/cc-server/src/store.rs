@@ -185,6 +185,19 @@ fn begin_attempt(row: &mut Row, seen: &Text) -> Result<(), api::Error> {
     Ok(())
 }
 
+/// Whether the clip has no open note newer than `seen`, the newest one that the person was shown.
+fn all_notes_seen(db: &Connection, clip: &str, seen: i64) -> Result<(), api::Error> {
+    let is_one = db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM notes WHERE clip = ? AND id > ? AND state <> 'done')",
+        params![clip, seen],
+        |row| row.get(0),
+    );
+    if is_one.map_err(|e| broken(&e))? {
+        return Err(api::Error::State(Refusal::UnseenNote));
+    }
+    Ok(())
+}
+
 /// Seconds since 1970.
 pub fn now() -> i64 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
@@ -307,11 +320,13 @@ impl Store {
     /// Whoever gets `Ok` here has to publish the text of the answer, and nobody else gets one.
     ///
     /// # Errors
-    /// When it was pressed before, a plan waits, or the text is not the one that the person has seen.
-    pub fn press(&self, of: Of, who: &str, seen: &Text) -> Result<Row, api::Error> {
+    /// When it was pressed before, a plan waits, the text is not the one that the person has seen, or
+    /// there is a note that they have not.
+    pub fn press(&self, of: Of, who: &str, seen: &Text, seen_note: i64) -> Result<Row, api::Error> {
         self.change(of, About::Press, who, "pressed", |row, db| {
             plans::is_free(db, of)?;
-            begin_attempt(row, seen)
+            begin_attempt(row, seen)?;
+            all_notes_seen(db, of.clip, seen_note)
         })
     }
 
@@ -672,7 +687,7 @@ mod tests {
         let (_folder, store) = store();
         let one = text("a");
         let good = std::thread::scope(|scope| {
-            let press = || store.press(of(&one), "a", &one).is_ok();
+            let press = || store.press(of(&one), "a", &one, 0).is_ok();
             let all: Vec<_> = (0..16).map(|_| scope.spawn(press)).collect();
             all.into_iter().map(|t| t.join().unwrap()).filter(|good| *good).count()
         });
@@ -684,7 +699,7 @@ mod tests {
     fn only_the_text_that_was_seen_goes_out() {
         let (_folder, store) = store();
         let one = text("a");
-        assert_eq!(store.press(of(&one), "a", &text("b")), Err(api::Error::Changed));
+        assert_eq!(store.press(of(&one), "a", &text("b"), 0), Err(api::Error::Changed));
         assert_eq!(store.post(of(&one)).unwrap().state, State::Draft);
     }
 
@@ -692,17 +707,17 @@ mod tests {
     fn a_certain_failure_can_be_pressed_again_and_an_unknown_one_not() {
         let (_folder, store) = store();
         let one = text("a");
-        store.press(of(&one), "a", &one).unwrap();
+        store.press(of(&one), "a", &one, 0).unwrap();
         assert_eq!(store.finish(&no(1), Err(failure(true))).unwrap().state, State::Failed);
-        store.press(of(&one), "a", &one).unwrap();
+        store.press(of(&one), "a", &one, 0).unwrap();
         assert_eq!(store.finish(&no(2), Err(failure(false))).unwrap().state, State::Unknown);
         let refused = Err(api::Error::State(Refusal::LookFirst));
-        assert_eq!(store.press(of(&one), "a", &one), refused);
+        assert_eq!(store.press(of(&one), "a", &one, 0), refused);
         assert_eq!(store.save(of(&one), "a", &one, text("b")), refused);
         let early = store.looked(&no(2), "a", Looked::Missing, Duration::from_mins(30));
         assert_eq!(early, Err(api::Error::State(Refusal::TooEarly)));
         store.looked(&no(2), "a", Looked::Missing, Duration::ZERO).unwrap();
-        store.press(of(&one), "a", &one).unwrap();
+        store.press(of(&one), "a", &one, 0).unwrap();
         let what: Vec<_> =
             store.audit("klip", Service::Instagram).unwrap().into_iter().map(|a| a.what).collect();
         assert_eq!(
@@ -715,7 +730,7 @@ mod tests {
     fn what_was_on_its_way_at_the_end_is_unknown() {
         let (folder, store) = store();
         let one = text("a");
-        store.press(of(&one), "a", &one).unwrap();
+        store.press(of(&one), "a", &one, 0).unwrap();
         store.keep(&no(1), "17890").unwrap();
         drop(store);
         let store = Store::open(&folder.path().join("data")).unwrap();
@@ -742,7 +757,7 @@ mod tests {
     fn a_mistake_can_be_taken_back() {
         let (_folder, store) = store();
         let one = text("a");
-        store.press(of(&one), "a", &one).unwrap();
+        store.press(of(&one), "a", &one, 0).unwrap();
         store.keep(&no(1), "17890").unwrap();
         store.finish(&no(1), Err(failure(false))).unwrap();
         let there = store.looked(&no(1), "a", Looked::There, Duration::from_mins(30)).unwrap();
@@ -783,7 +798,7 @@ mod tests {
     fn the_audit_cannot_be_changed() {
         let (_folder, store) = store();
         let one = text("a");
-        store.press(of(&one), "a", &one).unwrap();
+        store.press(of(&one), "a", &one, 0).unwrap();
         assert!(store.db().execute("DELETE FROM audit", []).is_err());
         assert!(store.db().execute("UPDATE audit SET who = 'b'", []).is_err());
     }
@@ -802,12 +817,12 @@ mod tests {
         let one = text("a");
         let done = || Ok(Done { link: None, note: None, answer: "PUBLISHED".into() });
         let old = Err(api::Error::State(Refusal::OldAttempt));
-        assert_eq!(store.press(of(&one), "a", &one).unwrap().attempt, 1);
+        assert_eq!(store.press(of(&one), "a", &one, 0).unwrap().attempt, 1);
         store.finish(&no(1), Err(failure(true))).unwrap();
         // A change of the text is no new attempt, and does not lose the number.
         let two = text("b");
         assert_eq!(store.save(of(&one), "a", &one, two.clone()).unwrap().attempt, 1);
-        assert_eq!(store.press(of(&one), "a", &two).unwrap().attempt, 2);
+        assert_eq!(store.press(of(&one), "a", &two, 0).unwrap().attempt, 2);
 
         assert!(store.keep(&no(1), "old").is_err());
         assert_eq!(store.finish(&no(1), done()), old);
@@ -829,20 +844,20 @@ mod tests {
     fn that_it_is_out_counts_also_after_a_person_has_said_no() {
         let (_folder, store) = store();
         let one = text("a");
-        store.press(of(&one), "a", &one).unwrap();
+        store.press(of(&one), "a", &one, 0).unwrap();
         store.finish(&no(1), Err(failure(false))).unwrap();
         store.looked(&no(1), "a", Looked::MissingAndSilent, Duration::ZERO).unwrap();
         assert!(store.settle(&no(1), Err(failure(true))).is_err(), "it is a draft already");
         let done = Done { link: None, note: None, answer: "PUBLISHED".into() };
         assert_eq!(store.settle(&no(1), Ok(done)).unwrap().state, State::Published);
-        assert!(store.press(of(&one), "a", &one).is_err());
+        assert!(store.press(of(&one), "a", &one, 0).is_err());
     }
 
     #[test]
     fn a_late_yes_is_about_the_text_that_went_out() {
         let (_folder, store) = store();
         let (one, two) = (text("a"), text("opravený"));
-        store.press(of(&one), "a", &one).unwrap();
+        store.press(of(&one), "a", &one, 0).unwrap();
         store.finish(&no(1), Err(failure(false))).unwrap();
         store.looked(&no(1), "a", Looked::Missing, Duration::ZERO).unwrap();
         store.save(of(&one), "a", &one, two.clone()).unwrap();

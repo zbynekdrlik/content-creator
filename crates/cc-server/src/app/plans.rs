@@ -231,7 +231,7 @@ pub async fn make(
     State(app): State<App>,
     Extension(Who(who)): Extension<Who>,
     Path((slug, service)): Path<(String, String)>,
-    Json(api::MakePlan { seen, fingerprint, at, visibility }): Json<api::MakePlan>,
+    Json(api::MakePlan { seen, fingerprint, at, visibility, seen_note }): Json<api::MakePlan>,
 ) -> Answer<api::Clip> {
     let (found, service, proposal) = app.find(&slug, &service)?;
     app.can_go_out(service, &seen)?;
@@ -246,7 +246,7 @@ pub async fn make(
     app.0.store.make_plan(
         of,
         &who,
-        Seen { text: &seen, fingerprint: &fingerprint, visibility },
+        Seen { text: &seen, fingerprint: &fingerprint, visibility, note: seen_note },
         at,
     )?;
     app.answer_plan(slug).await
@@ -258,13 +258,13 @@ pub async fn shift(
     State(app): State<App>,
     Extension(Who(who)): Extension<Who>,
     Path((slug, service)): Path<(String, String)>,
-    Json(api::MovePlan { plan, at }): Json<api::MovePlan>,
+    Json(api::MovePlan { plan, at, seen_note }): Json<api::MovePlan>,
 ) -> Answer<api::Clip> {
     let service = Service::from_key(&service).ok_or(api::Error::NotFound)?;
     let at = moment(at, app.0.clock.now(), &app.0.zone)?;
     app.can_move(&slug, service, plan).await?;
     let of = Of { clip: &slug, service, proposal: &Text::default() };
-    app.0.store.move_plan(of, &who, plan, at)?;
+    app.0.store.move_plan(of, &who, plan, at, seen_note)?;
     app.answer_plan(slug).await
 }
 
