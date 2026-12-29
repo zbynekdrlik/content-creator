@@ -9,7 +9,7 @@ use futures_util::StreamExt as _;
 use reqwest::{Method, StatusCode};
 use serde_json::json;
 
-use crate::rig::{CLIP, FINGERPRINT, Rig, VIDEO, proposal, put_clip};
+use crate::rig::{CLIP, FINGERPRINT, Rig, VIDEO, copy_of, proposal, put_clip};
 
 fn of(service: Service) -> Text {
     if service.has_title() { proposal() } else { Text { title: String::new(), ..proposal() } }
