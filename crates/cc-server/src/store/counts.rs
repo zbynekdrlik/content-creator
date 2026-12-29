@@ -181,7 +181,7 @@ mod tests {
     }
 
     #[test]
-    fn the_numbers_go_thirty_days_after_the_login_and_nothing_else_does() {
+    fn the_numbers_go_twenty_eight_days_after_the_login_and_nothing_else_does() {
         const DAY: i64 = 24 * 60 * 60;
         let folder = tempfile::tempdir().unwrap();
         let store = Store::open(folder.path()).unwrap();
@@ -189,19 +189,19 @@ mod tests {
         store.count(&[count("2026-12-28", Some(1), None), other]).unwrap();
         let revoked = |store: &Store, day| store.login_is_revoked(Service::Youtube, day * DAY);
         assert_eq!(revoked(&store, 100).unwrap(), 0);
-        assert_eq!(revoked(&store, 129).unwrap(), 0);
+        assert_eq!(revoked(&store, 127).unwrap(), 0);
         // It counts for a moment, and the time begins anew.
         store.login_is_valid(Service::Youtube).unwrap();
         assert_eq!(revoked(&store, 131).unwrap(), 0);
-        assert_eq!(revoked(&store, 160).unwrap(), 0);
+        assert_eq!(revoked(&store, 158).unwrap(), 0);
         // The next server knows since when.
         drop(store);
         let store = Store::open(folder.path()).unwrap();
-        assert_eq!(revoked(&store, 161).unwrap(), 1);
+        assert_eq!(revoked(&store, 159).unwrap(), 1);
         assert!(store.counts("klip", Service::Youtube).unwrap().is_empty());
         assert_eq!(store.counts("klip", Service::Tiktok).unwrap().len(), 1);
         // Only once, and after a new login there may be new ones.
-        assert_eq!(revoked(&store, 162).unwrap(), 0);
+        assert_eq!(revoked(&store, 160).unwrap(), 0);
     }
 
     #[test]

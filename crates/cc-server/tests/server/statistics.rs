@@ -134,7 +134,7 @@ async fn it_is_read_by_the_clock_and_goes_on_after_every_fault() {
 }
 
 #[tokio::test]
-async fn only_a_login_that_was_taken_away_for_thirty_days_takes_the_numbers_with_it() {
+async fn only_a_login_that_was_taken_away_for_long_takes_the_numbers_with_it() {
     let rig = rig().await;
     of_clip(&rig).await;
     let db = rusqlite::Connection::open(rig.folder.path().join("data/content-creator.db")).unwrap();
@@ -153,18 +153,31 @@ async fn only_a_login_that_was_taken_away_for_thirty_days_takes_the_numbers_with
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
     };
-    let long_ago = "UPDATE revoked SET since = since - 31 * 24 * 60 * 60";
+    let long_ago = "UPDATE revoked SET since = since - 28 * 24 * 60 * 60";
+    let deletion = async || {
+        let told = rig.http.get(format!("{}/api/statistics", rig.base)).send().await.unwrap();
+        told.json::<Value>().await.unwrap()["deletion"].clone()
+    };
+    assert_eq!(deletion().await, Value::Null);
     read(Mode::LoggedOut).await;
     assert_eq!((revoked(), counts()), (1, 1));
+    // The page can say when.
+    let day = one("SELECT since + 28 * 24 * 60 * 60 FROM revoked");
+    let zone = jiff::tz::TimeZone::get("Europe/Bratislava").unwrap();
+    let day = jiff::Timestamp::from_second(day).unwrap().to_zoned_datetime(zone).date();
+    assert_eq!(deletion().await, json!(day.to_string()));
     db.execute(long_ago, []).unwrap();
     // The login counts, although there are no numbers today.
     read(Mode::Quota).await;
     assert_eq!((revoked(), counts()), (0, 1));
+    assert_eq!(deletion().await, Value::Null);
     read(Mode::LoggedOut).await;
     assert_eq!((revoked(), counts()), (1, 1));
     db.execute(long_ago, []).unwrap();
     read(Mode::LoggedOut).await;
     assert_eq!((counts(), others()), (0, before));
+    // There is nothing left to warn about.
+    assert_eq!(deletion().await, Value::Null);
 }
 
 #[tokio::test]

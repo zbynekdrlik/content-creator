@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { expect, fits, putLogin, removeLogins, test, toConnect } from './rig';
+import { Clip, expect, fits, putLogin, removeLogins, test, toConnect } from './rig';
 
 const numbers = (page: Page) => page.getByRole('region', { name: 'Štatistiky' });
 const NB = '\u00a0';
@@ -116,6 +116,31 @@ test.describe('on a page where nothing is connected yet', () => {
     expect(new URL((await consent).url()).searchParams.get('scope')).toBe('https://www.googleapis.com/auth/youtube.force-ssl');
     await expect(page.getByText('Komentáre sú pripojené.')).toBeVisible();
     await expect(talk.getByText('Toto mi pomohlo.')).toBeVisible();
+  });
+
+  test('a login that was taken away is told with the day on which the numbers go', async ({ page, clip }) => {
+    putLogin('fake-refresh-read', 'youtube-read');
+    await page.goto(`${toConnect}/#/${clip.slug}`);
+    await clip.putOut();
+    await expect(numbers(page).locator('.tile').first()).toContainText('540');
+    await expect(page.getByText(/sa .* zmažú/)).toHaveCount(0);
+
+    await clip.behave('youtube-read', 'logged-out');
+    const next = new Clip(page);
+    await page.goto('about:blank');
+    await page.goto(`${toConnect}/#/${next.slug}`);
+    await next.putOut();
+    const words = /Ak štatistiky znova nepripojíte, uložené denné čísla sa \d+\.\u00a0\d+\. zmažú\./;
+    await expect(numbers(page).getByText(words)).toBeVisible();
+    await expect(numbers(page).getByRole('button', { name: 'Pripojiť štatistiky' })).toBeEnabled();
+    await fits(page);
+    await page.goto(`${toConnect}/#statistiky`);
+    await expect(page.getByText(words)).toBeVisible();
+
+    await clip.behave('youtube-read', 'good');
+    await page.getByRole('button', { name: 'Pripojiť štatistiky' }).click();
+    await expect(page.getByText('Štatistiky sú pripojené.')).toBeVisible();
+    await expect(page.getByText(words)).toHaveCount(0);
   });
 
   test('from the overview, and a login that may do more is not taken', async ({ page, clip }) => {
