@@ -22,7 +22,7 @@ use jiff::tz::TimeZone;
 use serde_json::Value;
 
 use crate::secrets::Secrets;
-use crate::session::{Channel, NoAnswer, OwnLogin, Session, number};
+use crate::session::{Channel, Grant, NoAnswer, OwnLogin, Session, number};
 
 /// So many videos fit in one question.
 const AT_ONCE: usize = 50;
@@ -156,6 +156,11 @@ impl Reading {
     #[must_use]
     pub fn written(&self) -> Option<SystemTime> {
         self.0.written()
+    }
+
+    /// What Google has said about the login since this was asked last.
+    pub fn take_grant(&self) -> Option<Grant> {
+        self.0.take_grant()
     }
 
     /// Whether the application at Google is there.

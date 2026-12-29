@@ -39,8 +39,8 @@ use proof::{Before, NotOut};
 pub use proof::{Failure, Trouble, Why};
 pub use reading::{Read, ReadVideo, Reading};
 use secrets::Secrets;
-pub use session::NoAnswer;
 use session::OwnLogin;
+pub use session::{Grant, NoAnswer};
 pub use video::{Video, Videos};
 
 /// The clip is out.

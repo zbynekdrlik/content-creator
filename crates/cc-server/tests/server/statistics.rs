@@ -134,6 +134,40 @@ async fn it_is_read_by_the_clock_and_goes_on_after_every_fault() {
 }
 
 #[tokio::test]
+async fn only_a_login_that_was_taken_away_for_thirty_days_takes_the_numbers_with_it() {
+    let rig = rig().await;
+    of_clip(&rig).await;
+    let db = rusqlite::Connection::open(rig.folder.path().join("data/content-creator.db")).unwrap();
+    let one = |what: &str| db.query_row(what, [], |row| row.get::<_, i64>(0)).unwrap();
+    let revoked = || one("SELECT count(*) FROM revoked");
+    let counts = || one("SELECT count(*) FROM counts");
+    let others = || one("SELECT (SELECT count(*) FROM posts) + (SELECT count(*) FROM audit)");
+    let before = others();
+    assert_eq!((revoked(), counts()), (0, 1));
+    let read = async |mode| {
+        rig.fake.behave("youtube-read", mode);
+        let made = rig.fake.calls().len();
+        rig.app.begin_reading(Duration::from_hours(1));
+        while rig.fake.calls().len() == made {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    };
+    let long_ago = "UPDATE revoked SET since = since - 31 * 24 * 60 * 60";
+    read(Mode::LoggedOut).await;
+    assert_eq!((revoked(), counts()), (1, 1));
+    db.execute(long_ago, []).unwrap();
+    // The login counts, although there are no numbers today.
+    read(Mode::Quota).await;
+    assert_eq!((revoked(), counts()), (0, 1));
+    read(Mode::LoggedOut).await;
+    assert_eq!((revoked(), counts()), (1, 1));
+    db.execute(long_ago, []).unwrap();
+    read(Mode::LoggedOut).await;
+    assert_eq!((counts(), others()), (0, before));
+}
+
+#[tokio::test]
 async fn why_there_are_no_numbers_is_told() {
     for (mode, words) in [
         (Mode::Quota, "po 9. hodine ráno"),

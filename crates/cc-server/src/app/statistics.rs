@@ -10,7 +10,7 @@ use axum::extract::{Path, State};
 use cc_core::api::Purpose;
 use cc_core::stats::{ClipNumbers, Login, Reader, Seen, Span, Statistics, video_id};
 use cc_core::{Service, api};
-use cc_publish::{NoAnswer, Read, ReadVideo};
+use cc_publish::{Grant, NoAnswer, Read, ReadVideo};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -172,12 +172,15 @@ impl App {
         // Whoever was here before may have read it.
         let ids = self.old(&out, fresh);
         // Without any video the name of the channel is still wanted.
-        if ids.is_empty() && (!out.is_empty() || self.board().channel.is_some()) {
+        // By the clock the login itself is asked for too.
+        if ids.is_empty() && fresh.is_some() && (!out.is_empty() || self.board().channel.is_some())
+        {
             return;
         }
         let login = reading.written();
         let read = reading.read(&ids).await;
         let now = Timestamp::now();
+        self.note_grant(now);
         let read = {
             let mut last = self.board();
             if last.login != login {
@@ -202,6 +205,24 @@ impl App {
         let written = tokio::task::spawn_blocking(move || app.0.store.count(&counts)).await;
         if !matches!(written, Ok(Ok(()))) {
             tracing::error!("the numbers of this day are not written");
+        }
+    }
+
+    /// Whoever has taken the login away wants the numbers gone too.
+    fn note_grant(&self, now: Timestamp) {
+        let store = &self.0.store;
+        let noted = match self.0.services.reading.take_grant() {
+            None => return,
+            Some(Grant::Valid) => store.login_is_valid(YOUTUBE).map(|()| 0),
+            Some(Grant::Revoked) => store.login_is_revoked(YOUTUBE, now.as_second()),
+        };
+        match noted {
+            Ok(0) => {}
+            Ok(lines) => tracing::warn!(
+                lines,
+                "the login for the numbers has not been valid for 30 days: the counts are deleted"
+            ),
+            Err(_) => tracing::error!("nothing is noted about the login for the numbers"),
         }
     }
 

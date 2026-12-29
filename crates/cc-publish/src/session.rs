@@ -125,6 +125,24 @@ pub fn number(value: &Value) -> Option<i64> {
     value.as_str().map_or_else(|| value.as_i64().or_else(rounded), |text| text.parse().ok())
 }
 
+/// What Google has said about the login itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Grant {
+    Valid,
+    /// `invalid_grant`: it was taken away or has run out. No other fault says that.
+    Revoked,
+}
+
+impl Grant {
+    fn of(is_good: bool, told: &Value) -> Option<Self> {
+        if is_good && told["access_token"].is_string() {
+            Some(Self::Valid)
+        } else {
+            (!is_good && told["error"] == "invalid_grant").then_some(Self::Revoked)
+        }
+    }
+}
+
 /// Whose login it is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Channel {
@@ -191,6 +209,8 @@ pub struct OwnLogin {
     http: reqwest::Client,
     /// Why the login of this time is not used.
     refused: Mutex<Option<(SystemTime, NoAnswer)>>,
+    /// What Google has said last about the login, until somebody takes it.
+    grant: Mutex<Option<Grant>>,
 }
 
 impl OwnLogin {
@@ -201,7 +221,14 @@ impl OwnLogin {
         http: reqwest::Client,
     ) -> Self {
         let accounts = Accounts::new(accounts);
-        Self { purpose, accounts, settings, http, refused: Mutex::default() }
+        Self {
+            purpose,
+            accounts,
+            settings,
+            http,
+            refused: Mutex::default(),
+            grant: Mutex::default(),
+        }
     }
 
     const fn file(&self) -> &'static str {
@@ -217,6 +244,12 @@ impl OwnLogin {
             Some((at, why)) if at == written => Login::Refused(why.words(self.purpose)),
             _ => Login::Ready,
         }
+    }
+
+    /// What Google has said about the login since this was asked last. Nothing when it was not asked,
+    /// or has not answered.
+    pub fn take_grant(&self) -> Option<Grant> {
+        self.grant.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 
     pub fn written(&self) -> Option<SystemTime> {
@@ -300,6 +333,9 @@ impl OwnLogin {
         ]);
         let answer = send(request, SHORT).await.map_err(silent)?;
         let told = answer.json();
+        if let Some(grant) = Grant::of(answer.is_good(), &told) {
+            *self.grant.lock().unwrap_or_else(PoisonError::into_inner) = Some(grant);
+        }
         let Some(token) = told["access_token"].as_str().filter(|_| answer.is_good()) else {
             session.log(&answer.told());
             let is_over = OVER.iter().any(|over| told["error"] == *over);
@@ -317,6 +353,16 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn only_one_word_says_that_a_login_was_taken_away() {
+        assert_eq!(Grant::of(true, &json!({ "access_token": "x" })), Some(Grant::Valid));
+        assert_eq!(Grant::of(false, &json!({ "error": "invalid_grant" })), Some(Grant::Revoked));
+        for told in [json!({ "error": "invalid_client" }), json!({ "error": {} }), Value::Null] {
+            assert_eq!(Grant::of(false, &told), None);
+        }
+        assert_eq!(Grant::of(true, &Value::Null), None);
+    }
 
     #[test]
     fn what_google_says_is_told_apart() {
