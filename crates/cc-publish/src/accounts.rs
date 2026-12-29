@@ -9,12 +9,18 @@ use serde::{Deserialize, Serialize};
 
 // None of these has `Debug`: they must not get into a log.
 
-/// `youtube.json`
+/// `youtube.json`, and `youtube-read.json` with other permissions
 #[derive(Serialize, Deserialize)]
 pub struct Google {
     pub client_id: String,
     pub client_secret: String,
     pub refresh_token: String,
+}
+
+/// `youtube-key.json`: it opens only what everybody can see.
+#[derive(Deserialize)]
+pub struct Key {
+    pub key: String,
 }
 
 /// `instagram.json` and `facebook.json`
@@ -55,10 +61,14 @@ impl Accounts {
 
     /// The login, and when this very one was written.
     pub fn read_at<T: DeserializeOwned>(&self, service: Service) -> Option<(T, SystemTime)> {
-        let name = name(service);
+        self.read_file(&name(service))
+    }
+
+    /// The same of a file that is not the login of a service.
+    pub fn read_file<T: DeserializeOwned>(&self, name: &str) -> Option<(T, SystemTime)> {
         let read = || -> std::io::Result<(Vec<u8>, SystemTime)> {
             let folder = self.0.as_ref().ok_or(std::io::ErrorKind::NotFound)?;
-            let mut open = std::fs::File::open(folder.join(&name))?;
+            let mut open = std::fs::File::open(folder.join(name))?;
             let mut file = Vec::new();
             open.read_to_end(&mut file)?;
             Ok((file, open.metadata()?.modified()?))
@@ -99,7 +109,11 @@ impl Accounts {
 
     /// When the login was written; another one has another time.
     pub fn written(&self, service: Service) -> Option<SystemTime> {
-        std::fs::metadata(self.0.as_ref()?.join(name(service))).ok()?.modified().ok()
+        self.written_file(&name(service))
+    }
+
+    pub fn written_file(&self, name: &str) -> Option<SystemTime> {
+        std::fs::metadata(self.0.as_ref()?.join(name)).ok()?.modified().ok()
     }
 
     /// Writes a login that has come from the one of `written`, and says when. Not when somebody has
@@ -118,8 +132,12 @@ impl Accounts {
     }
 
     pub fn keep(&self, service: Service, account: &impl Serialize) -> std::io::Result<()> {
+        self.keep_file(&name(service), account)
+    }
+
+    pub fn keep_file(&self, name: &str, account: &impl Serialize) -> std::io::Result<()> {
         let folder = self.0.as_ref().ok_or(std::io::ErrorKind::NotFound)?;
-        keep(folder, &name(service), account)
+        keep(folder, name, account)
     }
 }
 

@@ -5,6 +5,7 @@ mod clip;
 mod note;
 mod rules;
 mod state;
+pub mod stats;
 
 pub use clip::{ClipFile, Service, Text, account_name, is_slug};
 pub use note::{NoteRefusal, NoteState, answer_problem, moment, note_problem, sent_problem};

@@ -27,7 +27,7 @@ const TRIES: u32 = 6;
 /// The login is over, or the application that it belongs to:
 /// <https://developers.google.com/identity/protocols/oauth2/web-server#error-codes-refreshing>.
 /// Anything else, such as too many questions, may be good again later.
-const OVER: [&str; 4] =
+pub const OVER: [&str; 4] =
     ["invalid_grant", "invalid_client", "deleted_client", "unauthorized_client"];
 
 pub struct Youtube<'a> {

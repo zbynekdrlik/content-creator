@@ -17,6 +17,16 @@ pub struct Permissions {
 pub const YOUTUBE: Permissions =
     Permissions { needed: &["https://www.googleapis.com/auth/youtube.upload"], harmless: &[] };
 
+/// Of the second login, which only reads: exactly these two, and neither can change anything.
+/// <https://developers.google.com/youtube/analytics/reference/reports/query> wants both.
+pub const YOUTUBE_READ: Permissions = Permissions {
+    needed: &[
+        "https://www.googleapis.com/auth/youtube.readonly",
+        "https://www.googleapis.com/auth/yt-analytics.readonly",
+    ],
+    harmless: &[],
+};
+
 /// <https://developers.facebook.com/docs/instagram-platform/content-publishing/>, and the two that
 /// <https://developers.facebook.com/docs/permissions> names as their dependencies and that only
 /// read. `public_profile` is given to every app and cannot be taken away. Not here, on purpose:
@@ -81,6 +91,17 @@ mod tests {
             assert_eq!(why(&YOUTUBE, &format!("{upload} {more}")), Some(Why::TooMuch));
         }
         assert_eq!(why(&YOUTUBE, ""), Some(Why::Unreachable));
+        let read = "https://www.googleapis.com/auth/youtube.readonly \
+                    https://www.googleapis.com/auth/yt-analytics.readonly";
+        assert_eq!(why(&YOUTUBE_READ, read), None);
+        // Neither of the two logins does the work of the other.
+        assert_eq!(why(&YOUTUBE_READ, &format!("{read} {upload}")), Some(Why::TooMuch));
+        assert_eq!(why(&YOUTUBE, &format!("{upload} {read}")), Some(Why::TooMuch));
+        for more in ["youtube", "youtube.force-ssl", "yt-analytics-monetary.readonly"] {
+            let more = format!("{read} https://www.googleapis.com/auth/{more}");
+            assert_eq!(why(&YOUTUBE_READ, &more), Some(Why::TooMuch));
+        }
+        assert_eq!(why(&YOUTUBE_READ, &read[..48]), Some(Why::TooLittle));
         assert_eq!(why(&TIKTOK, "user.info.basic,video.upload"), None);
         assert_eq!(why(&TIKTOK, "video.upload,video.publish"), Some(Why::TooMuch));
         assert_eq!(why(&TIKTOK, "user.info.basic"), Some(Why::TooLittle));

@@ -12,20 +12,21 @@ use aws_lc_rs::constant_time::verify_slices_are_equal;
 use aws_lc_rs::digest::{SHA256, digest};
 use base64::Engine as _;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
-use cc_core::Service;
+use cc_core::api::Purpose;
 use serde_json::Value;
 
 use crate::accounts::{Accounts, Google};
 use crate::http::{SHORT, send};
 use crate::proof::{Trouble, Why};
 use crate::secrets::Secrets;
-use crate::{Settings, Tools, client, permissions, youtube};
+use crate::{Settings, Tools, client, permissions, reading, youtube};
 
 /// The application at Google, as Google gives it for download.
 const CLIENT: &str = "youtube-client.json";
 
 /// One try to connect.
 pub struct GoogleLogin {
+    purpose: Purpose,
     settings: Settings,
     accounts: PathBuf,
     client_id: String,
@@ -64,8 +65,18 @@ impl GoogleLogin {
     /// # Errors
     /// When `youtube-client.json` is not in the folder with the logins.
     pub fn new(accounts: &Path, redirect: String, settings: Settings) -> Result<Self, String> {
+        Self::with(Purpose::Publish, accounts, redirect, settings)
+    }
+
+    pub(crate) fn with(
+        purpose: Purpose,
+        accounts: &Path,
+        redirect: String,
+        settings: Settings,
+    ) -> Result<Self, String> {
         let (client_id, client_secret) = application(accounts)?;
         Ok(Self {
+            purpose,
             client_id,
             client_secret,
             accounts: accounts.into(),
@@ -76,6 +87,19 @@ impl GoogleLogin {
         })
     }
 
+    #[must_use]
+    pub const fn purpose(&self) -> Purpose {
+        self.purpose
+    }
+
+    /// Where this login is kept.
+    pub(crate) const fn file(&self) -> &'static str {
+        match self.purpose {
+            Purpose::Publish => "youtube.json",
+            Purpose::Read => reading::LOGIN,
+        }
+    }
+
     /// The page of Google where the person says yes.
     ///
     /// # Errors
@@ -83,13 +107,18 @@ impl GoogleLogin {
     pub fn address(&self) -> Result<String, String> {
         let challenge = digest(&SHA256, self.verifier.as_bytes());
         let challenge = BASE64_URL_SAFE_NO_PAD.encode(challenge);
+        let scope = match self.purpose {
+            Purpose::Publish => permissions::YOUTUBE.needed,
+            Purpose::Read => permissions::YOUTUBE_READ.needed,
+        };
+        let scope = scope.join(" ");
         let query = [
             ("client_id", &*self.client_id),
             ("redirect_uri", &self.redirect),
             ("response_type", "code"),
-            // This one and no other. `include_granted_scopes` is left out, so an older yes to more
+            // These and no other. `include_granted_scopes` is left out, so an older yes to more
             // is not added.
-            ("scope", permissions::YOUTUBE.needed[0]),
+            ("scope", &scope),
             ("code_challenge", &challenge),
             ("code_challenge_method", "S256"),
             ("state", &self.state),
@@ -120,7 +149,7 @@ impl GoogleLogin {
             _ => trouble.answer,
         })?;
         let accounts = Accounts::new(Some(self.accounts.clone()));
-        accounts.keep(Service::Youtube, &account).map_err(|error| error.to_string())
+        accounts.keep_file(self.file(), &account).map_err(|error| error.to_string())
     }
 
     /// The login for `code`, when it may do what it should and nothing more. The trouble has no
@@ -153,7 +182,11 @@ impl GoogleLogin {
         secrets.add(access);
         secrets.add(refresh);
         let tools = Tools { http: &http, settings: &self.settings, secrets: &secrets };
-        youtube::check(tools, access).await.map_err(|trouble| trouble.cleaned(&secrets))?;
+        let checked = match self.purpose {
+            Purpose::Publish => youtube::check(tools, access).await,
+            Purpose::Read => reading::check(tools, access).await,
+        };
+        checked.map_err(|trouble| trouble.cleaned(&secrets))?;
         Ok(Google {
             client_id: self.client_id.clone(),
             client_secret: self.client_secret.clone(),
