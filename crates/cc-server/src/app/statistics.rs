@@ -13,9 +13,8 @@ use cc_core::{Service, api};
 use cc_publish::{Grant, NoAnswer, Read, ReadVideo};
 use jiff::Timestamp;
 use jiff::civil::Date;
-use jiff::tz::TimeZone;
 
-use super::{Answer, App};
+use super::{Answer, App, here};
 use crate::store::{Count, Out};
 
 /// What is younger than this is shown as it is.
@@ -95,9 +94,7 @@ pub fn id_of(out: &Out) -> Option<&str> {
 
 /// Our day at this moment.
 fn day_here(now: Timestamp) -> String {
-    // The table of zones is a part of this program, so this one is there.
-    let zone = TimeZone::get("Europe/Bratislava").unwrap_or(TimeZone::UTC);
-    now.to_zoned_datetime(zone).date().to_string()
+    now.to_zoned_datetime(here()).date().to_string()
 }
 
 fn seen(kept: Option<&Kept>) -> Seen {

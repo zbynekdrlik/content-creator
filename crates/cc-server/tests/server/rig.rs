@@ -1,10 +1,13 @@
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use cc_core::{Service, State, Text, api};
 use cc_fake::Fake;
 use cc_publish::{Services, Settings};
-use cc_server::{App, Clips, Door, Store};
+use cc_server::{App, Clips, Clock, Door, Store};
+use jiff::{SignedDuration, Timestamp};
 use reqwest::{Client, Method, StatusCode};
 use serde_json::Value;
 use tempfile::TempDir;
@@ -24,6 +27,8 @@ pub struct Rig {
     pub app: App,
     pub settings: Settings,
     pub folder: TempDir,
+    /// How many seconds the clock of the plans is ahead of the real one.
+    pub ahead: Arc<AtomicI64>,
 }
 
 async fn listen(router: axum::Router) -> String {
@@ -112,8 +117,13 @@ impl Rig {
         let store = Store::open(&at.join("data")).unwrap();
         let clips = Clips::new(at.join("clips"));
         let app = App::new(door, clips, store, services, addresses, address, look_after);
+        let ahead = Arc::new(AtomicI64::new(0));
+        let shift = ahead.clone();
+        let now =
+            move || Timestamp::now() + SignedDuration::from_secs(shift.load(Ordering::SeqCst));
+        let app = app.with_clock(Clock::new(now, Duration::from_millis(20)));
         let base = listen(app.clone().router(&at.join("page"))).await;
-        Self { fake, base, http: Client::new(), app, settings, folder }
+        Self { fake, base, http: Client::new(), app, settings, folder, ahead }
     }
 
     pub async fn new() -> Self {

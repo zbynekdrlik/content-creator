@@ -33,6 +33,10 @@ pub enum Refusal {
     NothingToConfirm,
     /// This is about an older press than the last one.
     OldAttempt,
+    /// It waits for its time; the plan has to be cancelled first.
+    Planned,
+    /// This is about a plan that does not wait any more, or was moved.
+    OldPlan,
 }
 
 impl State {

@@ -1,5 +1,6 @@
 mod counts;
 mod notes;
+mod plans;
 mod replies;
 
 use std::fs::File;
@@ -11,16 +12,18 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use cc_core::{Refusal, Service, State, Text, api};
 use cc_publish::{Done, Failure};
 pub use counts::{Count, Out};
+pub use plans::Plan;
 pub use replies::{Begun, Reply};
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 
 /// Each runs once, in this order. A new one goes to the end; none of these is ever changed.
-const MIGRATIONS: [&str; 5] = [
+const MIGRATIONS: [&str; 6] = [
     include_str!("../migrations/001_posts_and_audit.sql"),
     include_str!("../migrations/002_where_it_is_at_the_service.sql"),
     include_str!("../migrations/003_attempts.sql"),
     include_str!("../migrations/004_notes.sql"),
     include_str!("../migrations/005_counts_and_replies.sql"),
+    include_str!("../migrations/006_plans.sql"),
 ];
 
 /// What we know about the clips, in SQLite. Every change is one transaction with its audit line.
@@ -170,6 +173,17 @@ fn sent(db: &Connection, attempt: &Attempt) -> rusqlite::Result<Option<Text>> {
     .optional()
 }
 
+/// Makes a new attempt of a post, with the text that a person has seen and no other.
+fn begin_attempt(row: &mut Row, seen: &Text) -> Result<(), api::Error> {
+    let state = row.state.press().map_err(api::Error::State)?;
+    if row.text != *seen {
+        return Err(api::Error::Changed);
+    }
+    let (text, attempt) = (std::mem::take(&mut row.text), row.attempt);
+    *row = Row { state, text, attempt, ..Row::default() };
+    Ok(())
+}
+
 /// Seconds since 1970.
 fn now() -> i64 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
@@ -276,9 +290,10 @@ impl Store {
     }
 
     /// # Errors
-    /// When the text is out or somebody else changed it.
+    /// When the text is out, waits for its time, or somebody else changed it.
     pub fn save(&self, of: Of, who: &str, seen: &Text, text: Text) -> Result<Row, api::Error> {
-        self.change(of, About::Text, who, "saved", |row, _| {
+        self.change(of, About::Text, who, "saved", |row, db| {
+            plans::is_free(db, of)?;
             row.state.edit().map_err(api::Error::State)?;
             if row.text != *seen {
                 return Err(api::Error::Changed);
@@ -291,15 +306,11 @@ impl Store {
     /// Whoever gets `Ok` here has to publish the text of the answer, and nobody else gets one.
     ///
     /// # Errors
-    /// When it was pressed before, or the text is not the one that the person has seen.
+    /// When it was pressed before, a plan waits, or the text is not the one that the person has seen.
     pub fn press(&self, of: Of, who: &str, seen: &Text) -> Result<Row, api::Error> {
-        self.change(of, About::Press, who, "pressed", |row, _| {
-            let state = row.state.press().map_err(api::Error::State)?;
-            if row.text != *seen {
-                return Err(api::Error::Changed);
-            }
-            *row = Row { state, text: std::mem::take(&mut row.text), ..Row::default() };
-            Ok(())
+        self.change(of, About::Press, who, "pressed", |row, db| {
+            plans::is_free(db, of)?;
+            begin_attempt(row, seen)
         })
     }
 
@@ -465,7 +476,8 @@ impl Store {
     }
 
     /// What somebody may still have to decide, also without the folder of the clip: the results that
-    /// are open, and for a day those that a person has decided and may take back.
+    /// are open, the plans that wait, and for a day the results that a person has decided and may take
+    /// back, and the plans by which nothing went out.
     ///
     /// # Errors
     /// When the database is broken.
@@ -478,7 +490,9 @@ impl Store {
             }
         }
         let mut open: Vec<_> = open.into_iter().map(|one| (one.clip, one.service)).collect();
+        open.extend(self.open_plans()?);
         open.sort_unstable();
+        open.dedup();
         Ok(open)
     }
 
@@ -557,11 +571,52 @@ mod tests {
         assert_eq!(TABLES.map(|table| rows(&db, table)), before);
         assert!(rows(&db, "counts").is_empty() && rows(&db, "replies").is_empty());
         let version: u32 = db.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
         // The audit is still only added to.
         assert!(db.execute("DELETE FROM audit", []).is_err());
         drop(db);
         assert_eq!(store.out(Service::Youtube).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn migration_006_leaves_all_that_was_there_as_it_was() {
+        const TABLES: [&str; 6] = ["posts", "audit", "notes", "counts", "replies", "revoked"];
+        let folder = tempfile::tempdir().unwrap();
+        let db = Connection::open(folder.path().join("content-creator.db")).unwrap();
+        for migration in &MIGRATIONS[..5] {
+            db.execute_batch(migration).unwrap();
+        }
+        db.pragma_update(None, "user_version", 5).unwrap();
+        db.execute_batch(
+            "INSERT INTO posts (clip, service, state, title, text, link, note, answer, place, since,
+                                by_hand, attempt, decided)
+             VALUES ('a', 'youtube', 'published', 'Názov', 'Popis', 'https://www.youtube.com/shorts/x',
+                     NULL, 'HTTP 200', NULL, NULL, 0, 2, NULL),
+                    ('a', 'tiktok', 'unknown', '', 'Popis', NULL, 'n', 'x', '10 http://y', 17, 1, 1, 18),
+                    ('b', 'youtube', 'draft', 'Názov', 'Iný', NULL, NULL, NULL, NULL, NULL, 0, 0, NULL);
+             INSERT INTO audit (at, who, clip, service, what, title, text, answer, attempt)
+             VALUES ('2026-12-28T10:00:00Z', 'Jana', 'a', 'youtube', 'pressed', 'Názov', 'Popis', NULL, NULL),
+                    ('2026-12-28T10:01:00Z', 'server', 'a', 'youtube', 'published', 'Názov', 'Popis', 'x', 2);
+             INSERT INTO notes (key, clip, fingerprint, seconds, text, who, state, taken)
+             VALUES ('12345678', 'a', 'f', 3, 'Titulky', 'Jana', 'taken', '2026-12-28T10:02:00Z');
+             INSERT INTO counts VALUES
+                 ('a', 'youtube', '2026-12-28', 'x', '2026-12-28T10:00:00Z', 5, 0, NULL, 1, 2, '2026-12-26');
+             INSERT INTO replies (key, clip, service, comment, who, at, state, why, decided)
+             VALUES ('12345678', 'a', 'youtube', 'c', 'Jana', '2026-12-28T10:00:00Z', 'unknown', NULL, 'there');
+             INSERT INTO revoked VALUES ('youtube', 17);",
+        )
+        .unwrap();
+        let before = TABLES.map(|table| rows(&db, table));
+        assert_eq!(before.each_ref().map(Vec::len), [3, 2, 1, 1, 1, 1]);
+        drop(db);
+
+        let store = Store::open(folder.path()).unwrap();
+        let db = store.db();
+        assert_eq!(TABLES.map(|table| rows(&db, table)), before);
+        assert!(rows(&db, "plans").is_empty());
+        let version: u32 = db.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
+        assert_eq!(version, 6);
+        assert!(db.execute("DELETE FROM audit", []).is_err());
     }
 
     fn text(text: &str) -> Text {

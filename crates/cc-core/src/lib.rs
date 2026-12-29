@@ -3,6 +3,7 @@
 pub mod api;
 mod clip;
 mod note;
+pub mod plan;
 mod rules;
 mod state;
 pub mod stats;

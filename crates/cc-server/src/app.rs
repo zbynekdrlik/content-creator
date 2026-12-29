@@ -1,3 +1,4 @@
+mod plans;
 mod statistics;
 mod talk;
 
@@ -19,8 +20,9 @@ use cc_core::{
     NoteState, Service, State as PostState, Text, answer_problem, api, problems, sent_problem,
 };
 use cc_publish::{Done, Failure, NotConnected, Said, Services, Video, Videos, Why};
+use jiff::tz::TimeZone;
 use serde::Deserialize;
-use tokio::sync::broadcast;
+use tokio::sync::{Notify, broadcast};
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::set_header::SetResponseHeaderLayer;
 
@@ -28,7 +30,7 @@ use crate::asks::{Asking, Asks, Stage};
 use crate::clips::Found;
 use crate::connect::{Back, Tries};
 use crate::store::{Attempt, Looked, Of};
-use crate::{Audit, Clips, Door, Store};
+use crate::{Audit, Clips, Clock, Door, Store};
 use statistics::Board;
 
 /// Something is said on a quiet connection, or Cloudflare ends it after 100 seconds.
@@ -58,6 +60,9 @@ struct Inner {
     look_after: Duration,
     asks: Asks,
     board: Board,
+    clock: Clock,
+    /// Wakes the one that waits for the next plan.
+    replanned: Notify,
     /// The slug of a clip that has changed.
     changed: broadcast::Sender<String>,
 }
@@ -129,9 +134,21 @@ impl App {
             look_after,
             asks: Asks::default(),
             board: Board::default(),
+            clock: Clock::default(),
+            replanned: Notify::new(),
             changed: broadcast::Sender::new(64),
         };
         Self(Arc::new(inner))
+    }
+
+    /// The clock by which plans go out.
+    ///
+    /// # Panics
+    /// When the app is in use already.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Clock) -> Self {
+        Arc::get_mut(&mut self.0).expect("only a new app gets a clock").clock = clock;
+        self
     }
 
     /// At the start: looks at what the logins may do, and asks for the videos that were on their
@@ -269,6 +286,9 @@ impl App {
             .route("/api/statistics", get(statistics::of_all))
             .route("/api/clips/{slug}/{service}", put(save))
             .route("/api/clips/{slug}/{service}/publish", post(press))
+            .route("/api/clips/{slug}/{service}/plan", post(plans::make))
+            .route("/api/clips/{slug}/{service}/plan/move", post(plans::shift))
+            .route("/api/clips/{slug}/{service}/plan/cancel", post(plans::cancel))
             .route("/api/clips/{slug}/{service}/looked", post(looked))
             .route("/api/clips/{slug}/{service}/take-back", post(take_back))
             .route("/api/changes", get(changes))
@@ -321,7 +341,7 @@ impl App {
         let fingerprint = self.open(found).ok().map(|video| video.fingerprint().to_owned());
         let Some(file) = &found.file else {
             let title = slug.clone();
-            let posts = self.open_posts(&slug)?;
+            let posts = self.open_posts(&slug, Some(found))?;
             let notes = self.0.store.notes(&slug)?;
             return Ok(api::Clip {
                 title,
@@ -335,7 +355,7 @@ impl App {
         };
         let post = |service: Service| {
             let proposal = file.texts.get(&service).cloned().unwrap_or_default();
-            self.post(Of { clip: &slug, service, proposal: &proposal })
+            self.post(Of { clip: &slug, service, proposal: &proposal }, Some(found))
         };
         let posts = Service::ALL.into_iter().map(post).collect::<Result<_, api::Error>>()?;
         let title = file.title.clone();
@@ -343,9 +363,10 @@ impl App {
         Ok(api::Clip { title, slug, fingerprint, is_broken: false, is_gone: false, posts, notes })
     }
 
-    fn post(&self, of: Of) -> Result<api::Post, api::Error> {
+    fn post(&self, of: Of, found: Option<&Found>) -> Result<api::Post, api::Error> {
         let row = self.0.store.post(of)?;
         let attempt = Attempt { clip: of.clip.into(), service: of.service, number: row.attempt };
+        let plan = self.planned(of.clip, of.service, found, &row)?;
         let ask = self.0.asks.about(&attempt).filter(|_| row.state == PostState::Unknown);
         Ok(api::Post {
             service: of.service,
@@ -363,19 +384,20 @@ impl App {
             by_hand: row.by_hand,
             note: row.note.filter(|note| !self.0.services.is_mended(of.service, note)),
             answer: row.answer,
+            plan,
         })
     }
 
     /// Without the texts of `clip.json` only what is still open can be decided.
-    fn open_posts(&self, clip: &str) -> Result<Vec<api::Post>, api::Error> {
+    fn open_posts(&self, clip: &str, found: Option<&Found>) -> Result<Vec<api::Post>, api::Error> {
         let open = self.0.store.open_posts()?.into_iter().filter(|(open, _)| open == clip);
         let text = Text::default();
-        open.map(|(_, service)| self.post(Of { clip, service, proposal: &text })).collect()
+        open.map(|(_, service)| self.post(Of { clip, service, proposal: &text }, found)).collect()
     }
 
     /// A clip whose folder somebody has taken away.
     fn gone(&self, slug: &str) -> Result<api::Clip, api::Error> {
-        let posts = self.open_posts(slug)?;
+        let posts = self.open_posts(slug, None)?;
         let notes = self.0.store.notes(slug)?;
         let (title, slug) = (slug.into(), slug.into());
         Ok(api::Clip {
@@ -411,6 +433,29 @@ impl App {
         Ok((found, service, proposal))
     }
 
+    /// Whether the account and the rules of the service let this text out.
+    fn can_go_out(&self, service: Service, text: &Text) -> Result<(), api::Error> {
+        match self.0.services.connection(service) {
+            Connection::Ready => {}
+            Connection::Refused(words) => return Err(api::Error::Text(words)),
+            Connection::None | Connection::ByHand => return Err(api::Error::NotConnected),
+        }
+        match problems(service, text).first() {
+            Some(problem) => Err(api::Error::Text(problem.words())),
+            None => Ok(()),
+        }
+    }
+
+    /// The video, if it is still the one with this fingerprint, which the person has watched.
+    async fn watched(&self, found: Found, fingerprint: &str) -> Result<(Video, Found), api::Error> {
+        let (video, found) = self.reading(move |app| Ok((app.open(&found)?, found))).await?;
+        if video.fingerprint() == fingerprint {
+            Ok((video, found))
+        } else {
+            Err(api::Error::VideoChanged)
+        }
+    }
+
     fn tell(&self, slug: &str) {
         // Nobody may be there to hear it.
         let _ = self.0.changed.send(slug.into());
@@ -431,6 +476,11 @@ impl App {
         // Until it is written the page says that the clip is on its way.
         self.record(&attempt, Late::Press, result).await;
     }
+}
+
+/// Where people look at the clock. The table of zones is a part of this program, so this one is there.
+fn here() -> TimeZone {
+    TimeZone::get("Europe/Bratislava").unwrap_or(TimeZone::UTC)
 }
 
 /// A browser says from which page a request comes. A page of somebody else has no business here,
@@ -617,19 +667,9 @@ async fn press(
     Json(api::Press { seen, fingerprint }): Json<api::Press>,
 ) -> Answer<api::Clip> {
     let (found, service, proposal) = app.find(&slug, &service)?;
-    match app.0.services.connection(service) {
-        Connection::Ready => {}
-        Connection::Refused(words) => return Err(api::Error::Text(words).into()),
-        Connection::None | Connection::ByHand => return Err(api::Error::NotConnected.into()),
-    }
-    if let Some(problem) = problems(service, &seen).first() {
-        return Err(api::Error::Text(problem.words()).into());
-    }
+    app.can_go_out(service, &seen)?;
     // From here to the end of the upload it is this open file, whatever lies in its place later.
-    let (video, found) = app.reading(move |app| Ok((app.open(&found)?, found))).await?;
-    if video.fingerprint() != fingerprint {
-        return Err(api::Error::VideoChanged.into());
-    }
+    let (video, found) = app.watched(found, &fingerprint).await?;
     let row = app.0.store.press(Of { clip: &slug, service, proposal: &proposal }, &who, &seen)?;
     app.tell(&slug);
     // From here on it goes out, also when the person closes the page.
