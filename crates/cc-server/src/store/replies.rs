@@ -1,4 +1,6 @@
-use cc_core::talk::{Open, Replied, SENDING};
+use std::time::Duration;
+
+use cc_core::talk::{Open, Replied, SENDING, TOO_EARLY};
 use cc_core::{Service, api};
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 
@@ -41,6 +43,13 @@ fn came(db: &Connection, clip: &str, key: &str) -> rusqlite::Result<Option<Repli
         _ => Replied::Unknown,
     };
     Ok(row.optional()?.map(came))
+}
+
+/// How long after the press nobody can say yet that the answer is not there, at `now` in Unix time. A
+/// clock that was set back makes it longer.
+fn wait(pressed: i64, now: i64, after: Duration) -> u32 {
+    let until = pressed.saturating_add_unsigned(after.as_secs());
+    u32::try_from(until.saturating_sub(now).max(0)).unwrap_or(u32::MAX)
 }
 
 /// Who answered which comment, and what came of it. Never what they wrote.
@@ -138,31 +147,36 @@ impl Store {
         end().map_err(|e| broken(&e))
     }
 
-    /// A person has looked whether an answer is there. The first word counts.
+    /// A person has looked whether an answer is there. The first word counts. That it is not there can
+    /// be said only `after` some time from the press: the service may take it in when we have stopped
+    /// waiting. `now` is in Unix time.
     ///
     /// # Errors
-    /// When it is still on its way, its end is known, or somebody has said the opposite.
+    /// When it is still on its way, it is too early, its end is known, or somebody has said the
+    /// opposite.
     pub fn decide_reply(
         &self,
         clip: &str,
         key: &str,
         who: &str,
         is_there: bool,
+        (now, after): (i64, Duration),
     ) -> Result<(), api::Error> {
         let decided = if is_there { "there" } else { "not there" };
         let decide = || -> rusqlite::Result<Result<(), api::Error>> {
             let mut db = self.db();
             let step = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let row = step.query_row(
-                "SELECT state, decided, comment, service FROM replies WHERE clip = ? AND key = ?",
+                "SELECT state, decided, comment, service, CAST(strftime('%s', at) AS INTEGER)
+                 FROM replies WHERE clip = ? AND key = ?",
                 [clip, key],
                 |row| {
                     let before: Option<String> = row.get(1)?;
                     let (state, comment): (String, String) = (row.get(0)?, row.get(2)?);
-                    Ok((state, before, comment, row.get::<_, String>(3)?))
+                    Ok((state, before, comment, row.get::<_, String>(3)?, row.get(4)?))
                 },
             );
-            let Some((state, before, comment, service)) = row.optional()? else {
+            let Some((state, before, comment, service, pressed)) = row.optional()? else {
                 return Ok(Err(api::Error::NotFound));
             };
             if state == "sending" {
@@ -176,6 +190,9 @@ impl Store {
                 let words = "Medzitým sa to zmenilo. Načítajte stránku znova.";
                 return Ok(Err(api::Error::Text(words.into())));
             };
+            if !is_there && wait(pressed, now, after) > 0 {
+                return Ok(Err(api::Error::Text(TOO_EARLY.into())));
+            }
             step.execute("UPDATE replies SET decided = ? WHERE key = ?", [decided, key])?;
             let (key, clip, who) = (key.into(), clip.into(), who.into());
             let reply = Reply { key, clip, service, comment, who };
@@ -195,16 +212,20 @@ impl Store {
         &self,
         clip: &str,
         service: Service,
+        (now, after): (i64, Duration),
     ) -> Result<Vec<(String, Open)>, api::Error> {
         let read = || -> rusqlite::Result<Vec<(String, Open)>> {
             let db = self.db();
             let mut all = db.prepare_cached(
-                "SELECT comment, key, at, state = 'sending' FROM replies
+                "SELECT comment, key, at, state = 'sending', CAST(strftime('%s', at) AS INTEGER)
+                 FROM replies
                  WHERE clip = ? AND service = ?
                    AND (state = 'sending' OR (state = 'unknown' AND decided IS NULL))",
             )?;
             let all = all.query_map(params![clip, service.key()], |row| {
-                let open = Open { key: row.get(1)?, when: row.get(2)?, is_sending: row.get(3)? };
+                let wait = wait(row.get(4)?, now, after);
+                let (key, when, is_sending) = (row.get(1)?, row.get(2)?, row.get(3)?);
+                let open = Open { key, when, is_sending, wait };
                 Ok((row.get(0)?, open))
             })?;
             all.collect()
@@ -275,6 +296,14 @@ mod tests {
     }
 
     #[test]
+    fn the_wait_ends_ten_minutes_after_the_press() {
+        let after = Duration::from_mins(10);
+        for (now, left) in [(1000, 600), (1599, 1), (1600, 0), (9999, 0), (0, 1600)] {
+            assert_eq!(wait(1000, now, after), left, "{now}");
+        }
+    }
+
+    #[test]
     fn the_database_itself_holds_one_open_answer_to_a_comment() {
         let folder = tempfile::tempdir().unwrap();
         let store = Store::open(folder.path()).unwrap();
@@ -295,8 +324,16 @@ mod tests {
             store.begin_reply(&reply("press-two")).unwrap(),
             Begun::Other { is_sending: false }
         );
-        store.decide_reply("klip", "press-one", "Jana", false).unwrap();
+        let decide = |clip, at| {
+            let time = (crate::store::now() + at, Duration::from_mins(10));
+            store.decide_reply(clip, "press-one", "Jana", false, time)
+        };
+        // The press was a moment ago; and a clock that was set back does not make it later.
+        for at in [0, 590, -3600] {
+            assert_eq!(decide("klip", at), Err(api::Error::Text(TOO_EARLY.into())), "{at}");
+        }
+        assert_eq!(decide("klip", 600), Ok(()));
         assert_eq!(store.begin_reply(&reply("press-two")).unwrap(), Begun::Go);
-        assert_eq!(store.decide_reply("x", "press-one", "Jana", false), Err(api::Error::NotFound));
+        assert_eq!(decide("x", 600), Err(api::Error::NotFound));
     }
 }

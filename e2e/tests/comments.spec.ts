@@ -92,6 +92,7 @@ test('that an answer is not there can be said only after ten minutes', async ({ 
   await first.getByLabel('Vaša odpoveď').fill('Ďakujeme!');
   await clip.behave('youtube-comments', 'broken');
   await first.getByRole('button', { name: 'Odpovedať' }).click();
+  await expect(first.getByText('Nevieme, či odpoveď vyšla.')).toBeVisible();
   await clip.behave('youtube-comments', 'good');
   const early = first.getByText(/YouTube ju môže zverejniť aj neskôr\. Že tam nie je, sa dá potvrdiť od \d+:\d\d\./);
   await expect(early).toBeVisible();

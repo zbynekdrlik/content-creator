@@ -68,6 +68,8 @@ pub struct Open {
     pub when: String,
     /// It is still on its way, so there is nothing to look for yet.
     pub is_sending: bool,
+    /// For so many seconds nobody can say yet that it is not there: the service may still take it in.
+    pub wait: u32,
 }
 
 /// The words of a stranger: they are shown as text and never as anything else.
@@ -155,6 +157,9 @@ pub const UNKNOWN: &str = "Nevieme, či odpoveď vyšla. Pozrite sa na YouTube p
 
 /// While an answer is on its way.
 pub const SENDING: &str = "Odpoveď sa ešte odosiela. Počkajte chvíľu.";
+
+/// When somebody says too soon that an answer is not there.
+pub const TOO_EARLY: &str = "Ešte je skoro. YouTube môže odpoveď zverejniť aj neskôr, preto sa až 10 minút po odoslaní dá potvrdiť, že tam nie je.";
 
 /// When another answer to the same comment is open.
 pub const LOOK_FIRST: &str = "Na tento komentár sme už odpoveď poslali a nevieme, či vyšla. Najprv sa pozrite na YouTube a potvrďte, čo ste tam našli.";
