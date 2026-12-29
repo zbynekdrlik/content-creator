@@ -110,6 +110,8 @@ pub struct Counted {
     pub now: Numbers,
     /// The oldest first. A day that the service has left out is not here.
     pub days: Vec<Day>,
+    /// The day on which the video went out. Before it nothing is missing.
+    pub since: Date,
     pub visibility: Visibility,
 }
 
@@ -150,8 +152,8 @@ impl Span {
     /// day that it has given of any video, so that every clip is counted for the same days.
     #[must_use]
     pub fn days(self, counted: &Counted, last: Option<Date>) -> Vec<(Date, Option<Numbers>)> {
-        let (Some(last), Some(oldest)) = (last, counted.days.first()) else { return Vec::new() };
-        let first = self.first(last).unwrap_or(oldest.date);
+        let Some(last) = last.filter(|_| !counted.days.is_empty()) else { return Vec::new() };
+        let first = self.first(last).map_or(counted.since, |first| first.max(counted.since));
         let all = first.series(jiff::Span::new().days(1)).take_while(|date| *date <= last);
         all.map(|date| {
             let given = counted.days.iter().find(|day| day.date == date);
@@ -265,7 +267,7 @@ mod tests {
     fn counted(days: Vec<Day>) -> Counted {
         let now =
             Numbers { views: Some(100), likes: None, comments: Some(0), ..Numbers::default() };
-        Counted { now, days, visibility: Visibility::Public }
+        Counted { now, days, since: date(2026, 12, 1), visibility: Visibility::Public }
     }
 
     #[test]

@@ -117,7 +117,7 @@ for (const [mode, words] of [
   ['off', 'Komentáre sú pri tomto videu na YouTube vypnuté.'],
   ['quota', 'Komentáre znova ukáže po 9. hodine ráno.'],
   ['missing', 'Video je asi súkromné alebo zmazané.'],
-  ['empty', 'Zatiaľ tu nie je žiadny komentár.'],
+  ['empty', 'Zatiaľ tu nie je žiadny zverejnený komentár.'],
   ['other-channel', 'Video nie je na pripojenom kanáli'],
 ]) {
   test(`without comments the reason is told: ${mode}`, async ({ page, clip }) => {

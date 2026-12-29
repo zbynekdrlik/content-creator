@@ -94,7 +94,7 @@ pub const CONNECT_NUMBERS: &str = "Tlačidlo otvorí stránku Google. Vyberte na
 pub const CONNECT_COMMENTS: &str = "Tlačidlo otvorí stránku Google. Vyberte na nej kanál, na ktorom klipy sú. Potom tu uvidíte komentáre a budete môcť na ne odpovedať.";
 
 /// What a person has to know before; the address where it can be taken away follows.
-pub const COMMENTS_COULD: &str = "Pozor: toto povolenie by podľa pravidiel Google dovolilo videá aj mazať a meniť, užšie Google na odpovedanie nemá. Náš program ním iba číta komentáre a posiela odpovede, ktoré tu napíšete. Povolenie môžete kedykoľvek zrušiť v účte Google na stránke ";
+pub const COMMENTS_COULD: &str = "Pozor: toto povolenie by podľa pravidiel Google dovolilo videá aj mazať a meniť, užšie Google na odpovedanie nemá. Náš program ním iba číta komentáre a posiela odpovede, ktoré tu napíšete. Povolenie môžete kedykoľvek zrušiť v účte Google. Google tým môže odpojiť aj zverejňovanie a štatistiky, tie by potom bolo treba pripojiť znova. Zrušíte ho na stránke ";
 
 /// Our own server has not said what came of an answer to a comment.
 pub const REPLY_SILENT: &str = "Server neodpovedal, preto nevieme, či odpoveď odišla. Môžete znova stlačiť „Odpovedať“: tá istá odpoveď nevyjde dvakrát.";
@@ -123,18 +123,29 @@ pub fn day(date: Date) -> String {
     format!("{}.\u{a0}{}.", date.day(), date.month())
 }
 
-/// Which days the numbers are of, and when they were read.
-pub fn about_numbers(span: Span, read: Option<&str>, last: Option<Date>) -> String {
+/// Which days the numbers are of, and when they were read. `since` is the day on which the one video
+/// went out that they are about.
+pub fn about_numbers(
+    span: Span,
+    read: Option<&str>,
+    last: Option<Date>,
+    since: Option<Date>,
+) -> String {
     let read = read.map(|read| format!("Načítané {read}. ")).unwrap_or_default();
     let Some(last) = last else {
         return format!("{read}Čísla po dňoch dáva YouTube s oneskorením 2 až 3 dni.");
     };
     let until = day(last);
-    match span.first(last) {
+    let first = span.first(last).map(|first| since.map_or(first, |since| first.max(since)));
+    // One that went out after that day has no days yet.
+    match first.filter(|first| *first <= last) {
         Some(first) => format!(
             "{read}Čísla sú za dni {} až {until} Novšie dni dáva YouTube s oneskorením 2 až 3 dni.",
             day(first)
         ),
+        None if span != Span::All => {
+            format!("{read}Čísla po dňoch dáva YouTube s oneskorením 2 až 3 dni.")
+        }
         None => format!(
             "{read}Zdieľania, čas pozerania a stĺpce sú do {until} Novšie dni dáva YouTube s oneskorením 2 až 3 dni."
         ),
@@ -249,11 +260,16 @@ mod tests {
     #[test]
     fn the_days_of_the_numbers_are_told() {
         let last = Some(jiff::civil::date(2026, 12, 26));
-        let told = about_numbers(Span::Week, Some("29. 12. o 9:41"), last);
+        let told = about_numbers(Span::Week, Some("29. 12. o 9:41"), last, None);
         assert!(!told.contains(".."), "a date has its own full stop");
         assert!(told.contains("20.\u{a0}12. až 26.\u{a0}12.") && told.contains("9:41"), "{told}");
-        assert!(about_numbers(Span::All, None, last).contains("do 26.\u{a0}12."));
-        assert!(about_numbers(Span::All, None, None).contains("s oneskorením"));
+        assert!(about_numbers(Span::All, None, last, None).contains("do 26.\u{a0}12."));
+        assert!(about_numbers(Span::All, None, None, None).contains("s oneskorením"));
+        // The video went out in the middle of the week, or after its last day.
+        let since = |day| Some(jiff::civil::date(2026, 12, day));
+        let told = about_numbers(Span::Week, None, last, since(24));
+        assert!(told.contains("24.\u{a0}12. až 26.\u{a0}12."), "{told}");
+        assert!(!about_numbers(Span::Week, None, last, since(28)).contains("až 26."));
     }
 
     #[test]

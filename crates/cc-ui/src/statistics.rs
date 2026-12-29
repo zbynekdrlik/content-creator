@@ -142,6 +142,7 @@ fn Clip(
             .into_any();
     };
     let read = clip.read.as_deref().map(words::when_of);
+    let since = Some(counted.since);
     let counted = StoredValue::new(counted);
     let numbers = Memo::new(move |_| counted.with_value(|all| span.get().numbers(all, last)));
     let tiles = Measure::ALL.map(|one| {
@@ -171,7 +172,7 @@ fn Clip(
         </Show>
         <Days counted last span measure />
         {trouble}
-        <p class="quiet">{move || words::about_numbers(span.get(), read.as_deref(), last)}</p>
+        <p class="quiet">{move || words::about_numbers(span.get(), read.as_deref(), last, since)}</p>
     }
     .into_any()
 }
@@ -321,7 +322,7 @@ pub fn Overview() -> impl IntoView {
                 <Who reader clip=String::new() />
                 <Choice name="Za aký čas" all=&Span::ALL words=Span::name chosen=span />
                 <Choice name="Čo porovnať" all=&Measure::ALL words=Measure::name chosen=measure />
-                <p class="quiet">{move || words::about_numbers(span.get(), read.as_deref(), last)}</p>
+                <p class="quiet">{move || words::about_numbers(span.get(), read.as_deref(), last, None)}</p>
                 <ol class="compared">{lines}</ol>
             }
             .into_any()

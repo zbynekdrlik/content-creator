@@ -119,7 +119,7 @@ fn now(channel: &Channel, video: &Value) -> Option<Now> {
         Some("unlisted") => Visibility::Unlisted,
         _ => Visibility::Public,
     };
-    let counted = Counted { now, days: Vec::new(), visibility };
+    let counted = Counted { now, days: Vec::new(), since: from, visibility };
     Some(Now { id, from, video: ReadVideo::Ours(counted, None) })
 }
 

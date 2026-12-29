@@ -91,7 +91,7 @@ impl Comments {
     pub const fn words(&self) -> Option<&'static str> {
         Some(match self {
             Self::Given(Given { list, .. }) if list.is_empty() => {
-                "Zatiaľ tu nie je žiadny komentár."
+                "Zatiaľ tu nie je žiadny zverejnený komentár. Tie, ktoré čakajú na schválenie, sú v YouTube Studiu."
             }
             Self::Given(_) => return None,
             Self::NotConnected => "Komentáre ešte nie sú pripojené.",
