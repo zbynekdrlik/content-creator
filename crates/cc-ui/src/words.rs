@@ -130,6 +130,11 @@ pub fn day(date: Date) -> String {
     format!("{}.\u{a0}{}.", date.day(), date.month())
 }
 
+/// When the login for the numbers was taken away.
+pub fn deletion(on: Date) -> String {
+    format!("Ak štatistiky znova nepripojíte, uložené denné čísla sa {} zmažú.", day(on))
+}
+
 /// Which days the numbers are of, and when they were read. `since` is the day on which the one video
 /// went out that they are about.
 pub fn about_numbers(

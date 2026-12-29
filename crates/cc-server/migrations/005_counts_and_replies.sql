@@ -44,7 +44,7 @@ WHERE state = 'sending' OR (state = 'unknown' AND decided IS NULL);
 CREATE INDEX replies_of_a_clip ON replies (clip, service);
 
 -- Since when the service has said each time that the login for the numbers is not valid any more, in
--- Unix time. One valid answer takes the row away. After 30 days the counts are deleted.
+-- Unix time. One valid answer takes the row away. After 28 days the counts are deleted.
 CREATE TABLE revoked (
     service TEXT PRIMARY KEY,
     since   INTEGER NOT NULL
