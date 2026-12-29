@@ -9,12 +9,16 @@ use jiff::civil::{Date, DateTime, Weekday};
 
 use crate::server;
 
+/// It is there, and the public does not see it.
+const HIDDEN: &str = "Nahraté, nie je verejné";
+
 /// The label beside the name of the service, and its colour.
 pub fn label_of(post: &api::Post) -> (&'static str, &'static str) {
     match planned(post).map(|plan| (plan.state, &plan.stop)) {
         Some((PlanState::Waiting, None)) => ("planned", "Naplánované"),
         Some((PlanState::Waiting, Some(_))) => ("unknown", "Plán stojí"),
         Some((PlanState::Missed, _)) => ("failed", "Plán nevyšiel"),
+        _ if post.is_hidden => ("unknown", HIDDEN),
         _ => {
             let by_hand = post.connection == Connection::ByHand;
             (post.state.key(), label(post.service, post.state, by_hand))

@@ -114,6 +114,8 @@ pub struct Post {
     pub state: State,
     pub text: Text,
     pub link: Option<String>,
+    /// It is out, and the public does not see it.
+    pub is_hidden: bool,
     /// A person said that it is published, and may take it back.
     pub by_hand: bool,
     /// For so many seconds nobody can say yet that it is not there.

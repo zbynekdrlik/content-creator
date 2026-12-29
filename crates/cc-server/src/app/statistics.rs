@@ -7,7 +7,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use axum::Json;
 use axum::extract::{Path, State};
-use cc_core::api::Purpose;
+use cc_core::api::{Purpose, Visibility};
 use cc_core::stats::{ClipNumbers, Login, Reader, Seen, Span, Statistics, video_id};
 use cc_core::{Service, api};
 use cc_publish::{Grant, NoAnswer, Read, ReadVideo};
@@ -60,7 +60,17 @@ struct Kept {
 impl Kept {
     fn is_young(&self, fresh: Duration) -> bool {
         let has_all = !matches!(self.video, Some(ReadVideo::Ours(_, Some(_))));
-        self.at.elapsed() < if has_all { fresh } else { fresh.min(PAUSE) }
+        // Somebody may be making it public just now.
+        let is_hidden = self.is_seen_by_all() == Some(false);
+        self.at.elapsed() < if has_all && !is_hidden { fresh } else { fresh.min(PAUSE) }
+    }
+
+    /// Nothing when YouTube has not told it.
+    fn is_seen_by_all(&self) -> Option<bool> {
+        match &self.video {
+            Some(ReadVideo::Ours(counted, _)) => Some(counted.visibility == Visibility::Public),
+            _ => None,
+        }
     }
 
     fn last_day(&self) -> Option<Date> {
@@ -137,6 +147,12 @@ impl App {
         self.board().videos.get(id)?.video.clone()
     }
 
+    /// Whether the public sees a video that is out, as far as it was read.
+    pub(super) fn is_seen_by_all(&self, service: Service, link: Option<&str>) -> Option<bool> {
+        let id = video_id(link.filter(|_| service == YOUTUBE)?)?;
+        self.board().videos.get(id)?.is_seen_by_all()
+    }
+
     /// The clips that are out, or only this one.
     pub(super) fn out(&self, clip: Option<&str>) -> Result<Vec<Out>, api::Error> {
         let mut out = self.0.store.out(YOUTUBE)?;
@@ -176,6 +192,8 @@ impl App {
             return;
         }
         let login = reading.written();
+        let seen = |one: &Out| self.is_seen_by_all(YOUTUBE, one.link.as_deref());
+        let before: Vec<_> = out.iter().map(seen).collect();
         let read = reading.read(&ids).await;
         let now = Timestamp::now();
         self.note_grant(now);
@@ -199,6 +217,13 @@ impl App {
             }
         };
         tracing::info!(videos = ids.len(), "the numbers were read");
+        for (one, before) in out.iter().zip(before) {
+            let now = seen(one);
+            if now != before {
+                tracing::info!(clip = one.clip, is_public = ?now, "who sees the video was read");
+                self.tell(&one.clip);
+            }
+        }
         let (app, counts) = (self.clone(), counts(&out, &read, now, &self.0.zone));
         let written = tokio::task::spawn_blocking(move || app.0.store.count(&counts)).await;
         if !matches!(written, Ok(Ok(()))) {
@@ -322,6 +347,20 @@ pub async fn of_clip(State(app): State<App>, Path(slug): Path<String>) -> Answer
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cc_core::stats::{Counted, Numbers};
+
+    #[test]
+    fn a_video_that_is_hidden_is_soon_read_again() {
+        let kept = |visibility| {
+            let since = "2026-12-01".parse().unwrap();
+            let counted = Counted { now: Numbers::default(), days: Vec::new(), since, visibility };
+            let at = Instant::now().checked_sub(PAUSE * 2).unwrap();
+            Kept { at, read: String::new(), video: Some(ReadVideo::Ours(counted, None)) }
+        };
+        assert!(kept(Visibility::Public).is_young(FRESH));
+        assert!(!kept(Visibility::Private).is_young(FRESH));
+        assert!(!kept(Visibility::Unlisted).is_young(FRESH_ALL));
+    }
 
     #[test]
     fn a_day_here_begins_at_our_midnight() {
