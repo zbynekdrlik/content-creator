@@ -145,6 +145,7 @@ mod tests {
             fingerprint: None,
             answer: None,
             key: String::new(),
+            plan: None,
         }
     }
 

@@ -287,7 +287,7 @@ async fn review_not_there_is_not_taken_without_asking() {
     assert_eq!(rig.result(Service::Youtube).await.state, State::Unknown);
     put_clip(rig.folder.path(), "druhy-klip");
     rig.fake.behave("youtube", Mode::Slow);
-    let press = json!({ "seen": proposal(), "fingerprint": FINGERPRINT });
+    let press = json!({ "seen": proposal(), "fingerprint": FINGERPRINT, "seen_note": 0 });
     rig.ask(Method::POST, "/api/clips/druhy-klip/youtube/publish", &press).await;
     // The other clip takes some seconds; then the service is asked, and it knows.
     let no = answer(&rig, Service::Youtube, false).await;

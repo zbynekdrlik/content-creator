@@ -285,6 +285,7 @@ mod tests {
             fingerprint: None,
             answer: None,
             key: "one".into(),
+            plan: None,
         };
         assert!(!one.has_arrived(std::slice::from_ref(&note)));
         one.tried = Some(sent);

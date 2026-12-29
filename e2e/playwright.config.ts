@@ -14,6 +14,8 @@ const CONNECT = PORT + 3;
 process.env.E2E_FOLDER ??= mkdtempSync(join(tmpdir(), 'content-creator-e2e-'));
 const folder = process.env.E2E_FOLDER;
 process.env.E2E_DATA = join(folder, `data-${PORT}`);
+// How many seconds the clock of the plans is ahead; see `Clip.ahead`.
+process.env.E2E_AHEAD = join(folder, 'ahead');
 process.env.E2E_FAKE = `http://127.0.0.1:${FAKE}`;
 process.env.E2E_WITHOUT_ACCOUNTS = `http://127.0.0.1:${WITHOUT_ACCOUNTS}`;
 process.env.E2E_CONNECT = `http://127.0.0.1:${CONNECT}`;
@@ -75,6 +77,7 @@ export default defineConfig({
       CC_ACCOUNTS: join(folder, 'accounts'),
       CC_FACEBOOK_ENABLED: '1',
       CC_LOOK_AFTER_SECONDS: '4',
+      CC_CLOCK_AHEAD: process.env.E2E_AHEAD,
       ...Object.fromEntries(
         ['instagram', 'facebook', 'youtube', 'tiktok'].map((service) => [
           `CC_ADDRESS_${service.toUpperCase()}`,
@@ -85,6 +88,7 @@ export default defineConfig({
     server(WITHOUT_ACCOUNTS, {}),
     server(CONNECT, {
       CC_ACCOUNTS: join(folder, 'accounts-to-connect'),
+      CC_CLOCK_AHEAD: process.env.E2E_AHEAD,
       CC_ADDRESS: `http://127.0.0.1:${CONNECT}`,
       CC_ADDRESS_YOUTUBE: 'https://example.org/@ucet-youtube',
       CC_YOUTUBE_PRIVACY: 'private',

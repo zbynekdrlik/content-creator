@@ -64,15 +64,31 @@ pub async fn send_note(slug: &str, note: &api::SendNote) -> Answer<api::Clip> {
     }
 }
 
-/// `fingerprint` is of the video that the person has watched.
+/// `fingerprint` is of the video that the person has watched, `seen_note` the newest note on the page.
 pub async fn press(
     slug: &str,
     service: Service,
     seen: Text,
     fingerprint: String,
+    seen_note: i64,
 ) -> Answer<api::Clip> {
     let at = format!("{}/publish", post(slug, service));
-    give(Request::post(&at), &api::Press { seen, fingerprint }).await
+    give(Request::post(&at), &api::Press { seen, fingerprint, seen_note }).await
+}
+
+/// As [`press`], at a time on the wall.
+pub async fn plan(slug: &str, service: Service, plan: &api::MakePlan) -> Answer<api::Clip> {
+    give(Request::post(&format!("{}/plan", post(slug, service))), plan).await
+}
+
+pub async fn move_plan(slug: &str, service: Service, shift: &api::MovePlan) -> Answer<api::Clip> {
+    give(Request::post(&format!("{}/plan/move", post(slug, service))), shift).await
+}
+
+/// `plan` is the number of the one that the person was shown.
+pub async fn cancel_plan(slug: &str, service: Service, plan: i64) -> Answer<api::Clip> {
+    let to = format!("{}/plan/cancel", post(slug, service));
+    give(Request::post(&to), &api::CancelPlan { plan }).await
 }
 
 /// Of this clip, or of all that are out.
