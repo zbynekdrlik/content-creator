@@ -466,6 +466,24 @@ mod tests {
         assert!(audit[1].answer.as_ref().unwrap().contains(&at(60).to_string()));
     }
 
+    /// The note comes after the last look at it and before the taking.
+    #[test]
+    fn a_plan_is_not_taken_over_a_newer_note() {
+        let (_folder, store, one, number) = planned();
+        let note = |key: &str| cc_core::api::SendNote {
+            key: key.into(),
+            text: "Menšie titulky".into(),
+            seconds: None,
+            fingerprint: None,
+        };
+        store.send_note("iny", "a", &note("key-0001")).unwrap();
+        store.send_note("klip", "a", &note("key-0002")).unwrap();
+        assert!(store.take_plan(of(&one), number, at(0)).is_err());
+        assert_eq!(store.post(of(&one)).unwrap().attempt, 0);
+        store.answer_note(2, "Hotovo.").unwrap();
+        assert!(store.take_plan(of(&one), number, at(0)).is_ok());
+    }
+
     #[test]
     fn another_text_does_not_go_out() {
         let (_folder, store, one, number) = planned();

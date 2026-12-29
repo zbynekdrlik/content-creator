@@ -1,7 +1,7 @@
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::time::Duration;
+use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant};
 
 use cc_core::{Service, State, Text, api};
 use cc_fake::Fake;
@@ -20,6 +20,15 @@ pub const ADDRESS: &str = "https://example.org/nasa-stranka";
 /// Where the page is for people.
 pub const PAGE: &str = "https://klipy.example";
 
+static BEGUN: LazyLock<Instant> = LazyLock::new(Instant::now);
+
+/// The clock of the plans in every test: it begins at noon of a day in January, far from the days on
+/// which the clocks change.
+pub fn now() -> Timestamp {
+    let noon: Timestamp = "2027-01-15T11:00:00Z".parse().unwrap();
+    noon + SignedDuration::try_from(BEGUN.elapsed()).unwrap()
+}
+
 pub struct Rig {
     pub fake: Fake,
     pub base: String,
@@ -27,7 +36,7 @@ pub struct Rig {
     pub app: App,
     pub settings: Settings,
     pub folder: TempDir,
-    /// How many seconds the clock of the plans is ahead of the real one.
+    /// How many seconds the clock of the plans is ahead of [`now`].
     pub ahead: Arc<AtomicI64>,
 }
 
@@ -110,6 +119,27 @@ impl Rig {
         folder: TempDir,
         look_after: Duration,
     ) -> Self {
+        let often = Duration::from_millis(20);
+        Self::waking(address, door, fake, settings, folder, (look_after, often)).await
+    }
+
+    /// One that looks at its plans only when it has to: by itself not before an hour is over.
+    pub async fn sleepy() -> Self {
+        let Self { fake, settings, folder, .. } = Self::new().await;
+        std::fs::rename(folder.path().join("data"), folder.path().join("old")).unwrap();
+        let door = Door::Open("Manažérka".into());
+        let times = (Duration::from_mins(30), Duration::from_hours(1));
+        Self::waking(None, door, fake, settings, folder, times).await
+    }
+
+    async fn waking(
+        address: Option<&str>,
+        door: Door,
+        fake: Fake,
+        settings: Settings,
+        folder: TempDir,
+        (look_after, wake): (Duration, Duration),
+    ) -> Self {
         let at = folder.path();
         let services = Services::new(Some(at.join("accounts")), settings.clone()).unwrap();
         let address = address.map(ToOwned::to_owned);
@@ -119,9 +149,8 @@ impl Rig {
         let app = App::new(door, clips, store, services, addresses, address, look_after);
         let ahead = Arc::new(AtomicI64::new(0));
         let shift = ahead.clone();
-        let now =
-            move || Timestamp::now() + SignedDuration::from_secs(shift.load(Ordering::SeqCst));
-        let app = app.with_clock(Clock::new(now, Duration::from_millis(20)));
+        let now = move || now() + SignedDuration::from_secs(shift.load(Ordering::SeqCst));
+        let app = app.with_clock(Clock::new(now, wake));
         let base = listen(app.clone().router(&at.join("page"))).await;
         Self { fake, base, http: Client::new(), app, settings, folder, ahead }
     }

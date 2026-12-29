@@ -10,20 +10,20 @@ use cc_fake::Mode;
 use cc_publish::Settings;
 use cc_server::Door;
 use futures_util::StreamExt as _;
+use jiff::SignedDuration;
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
-use jiff::{SignedDuration, Timestamp};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
-use crate::rig::{CLIP, FINGERPRINT, Rig, copy_of, proposal, put_clip};
+use crate::rig::{CLIP, FINGERPRINT, Rig, copy_of, now, proposal, put_clip};
 
 const HOUR: i64 = 60 * 60;
 const YOUTUBE: Service = Service::Youtube;
 
 /// The time on the wall in so many seconds.
 fn wall(seconds: i64) -> DateTime {
-    let at = Timestamp::now() + SignedDuration::from_secs(seconds);
+    let at = now() + SignedDuration::from_secs(seconds);
     TimeZone::get("Europe/Bratislava").unwrap().to_datetime(at)
 }
 
@@ -40,7 +40,7 @@ async fn say(rig: &Rig, what: &str, body: &Value) -> (StatusCode, Value) {
 }
 
 fn wish(at: DateTime) -> Value {
-    json!({ "seen": proposal(), "fingerprint": FINGERPRINT, "at": at })
+    json!({ "seen": proposal(), "fingerprint": FINGERPRINT, "at": at, "visibility": "public" })
 }
 
 async fn plan(rig: &Rig) -> Option<Plan> {
@@ -325,7 +325,7 @@ async fn a_clip_whose_folder_is_gone_says_what_became_of_its_plan() {
     let shown = all().await;
     assert_eq!((&shown[0]["slug"], &shown[0]["is_gone"]), (&json!(CLIP), &json!(true)));
     assert_eq!(shown[0]["posts"][0]["plan"]["state"], json!("waiting"));
-    go(&rig, HOUR + 1);
+    go(&rig, 3 * HOUR + 1);
     assert!(missed(&rig).await.contains("Video na serveri nie je"));
     assert_eq!(all().await[0]["posts"][0]["plan"]["state"], json!("missed"));
 }
@@ -462,4 +462,202 @@ async fn the_open_pages_hear_of_a_plan() {
     assert_eq!(heard().await, CLIP);
     say(&rig, "plan/cancel", &json!({ "plan": number })).await;
     assert_eq!(heard().await, CLIP);
+}
+
+async fn send_note(rig: &Rig, key: &str) {
+    let note = json!({ "key": key, "text": "Menšie titulky", "seconds": 1 });
+    let sent = rig.ask(Method::POST, &format!("/api/clips/{CLIP}/notes"), &note).await;
+    assert_eq!(sent.0, StatusCode::OK);
+}
+
+/// The address of the socket's router, for the working session.
+async fn session(rig: &Rig) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let router = rig.app.clone().notes_router();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    base
+}
+
+async fn answer_note(rig: &Rig, id: i64) {
+    let at = format!("{}/notes/{id}/answer", session(rig).await);
+    let sent = rig.http.post(at).json(&json!({ "text": "Hotovo." })).send().await.unwrap();
+    assert_eq!(sent.status(), StatusCode::OK);
+}
+
+async fn why_not(rig: &Rig) -> String {
+    let plan = plan(rig).await.unwrap();
+    assert_eq!(plan.state, PlanState::Waiting);
+    plan.why.unwrap_or_default()
+}
+
+#[tokio::test]
+async fn a_note_that_is_newer_than_the_plan_stops_it() {
+    let rig = Rig::new().await;
+    rig.app.begin_plans();
+    planned(&rig, HOUR).await;
+    assert_eq!(why_not(&rig).await, "");
+    send_note(&rig, "key-0001").await;
+    assert!(why_not(&rig).await.contains("pribudla pripomienka"));
+    // Another time does not make the plan newer than the note.
+    let number = plan(&rig).await.unwrap().number;
+    let later = json!({ "plan": number, "at": wall(HOUR + 60) });
+    assert_eq!(say(&rig, "plan/move", &later).await.0, StatusCode::OK);
+    assert!(why_not(&rig).await.contains("pribudla pripomienka"));
+    go(&rig, HOUR + 61);
+    assert!(missed(&rig).await.contains("pribudla pripomienka"));
+}
+
+#[tokio::test]
+async fn when_the_note_is_answered_the_plan_counts_again() {
+    let rig = Rig::new().await;
+    rig.app.begin_plans();
+    planned(&rig, HOUR).await;
+    send_note(&rig, "key-0001").await;
+    assert!(why_not(&rig).await.contains("pribudla pripomienka"));
+    answer_note(&rig, 1).await;
+    assert_eq!(why_not(&rig).await, "");
+    go(&rig, HOUR + 1);
+    until("it is out", async || rig.post(YOUTUBE).await.state == State::Published).await;
+}
+
+#[tokio::test]
+async fn a_plan_that_is_newer_than_the_note_counts() {
+    let rig = Rig::new().await;
+    rig.app.begin_plans();
+    send_note(&rig, "key-0001").await;
+    let number = planned(&rig, HOUR).await;
+    assert_eq!(why_not(&rig).await, "");
+    send_note(&rig, "key-0002").await;
+    assert!(why_not(&rig).await.contains("pribudla pripomienka"));
+    say(&rig, "plan/cancel", &json!({ "plan": number })).await;
+    planned(&rig, HOUR).await;
+    go(&rig, HOUR + 1);
+    until("it is out", async || rig.post(YOUTUBE).await.state == State::Published).await;
+}
+
+#[tokio::test]
+async fn a_plan_of_what_was_changed_is_not_moved() {
+    for (file, new, told) in [
+        ("clip.mp4", "another video".to_owned(), "nové video"),
+        ("clip.json", json!({ "title": "x", "texts": {} }).to_string(), "nový text"),
+    ] {
+        let rig = Rig::new().await;
+        let number = planned(&rig, HOUR).await;
+        std::fs::write(rig.folder.path().join("clips").join(CLIP).join(file), new).unwrap();
+        let shift = json!({ "plan": number, "at": wall(2 * HOUR) });
+        let (status, refused) = say(&rig, "plan/move", &shift).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{file}");
+        let words = why(refused).words();
+        assert!(words.contains("už nič nevyjde") && words.contains(told), "{words}");
+        assert_eq!(plan(&rig).await.unwrap().number, number);
+        let cancel = say(&rig, "plan/cancel", &json!({ "plan": number })).await;
+        assert_eq!(cancel.0, StatusCode::OK);
+    }
+}
+
+/// Nobody publishes the plans here.
+#[tokio::test]
+async fn a_plan_does_not_promise_a_time_that_has_passed() {
+    let rig = Rig::new().await;
+    planned(&rig, HOUR).await;
+    go(&rig, HOUR + 60);
+    assert_eq!(why_not(&rig).await, "");
+    go(&rig, HOUR + 180);
+    assert!(why_not(&rig).await.contains("čas už prešiel"));
+    go(&rig, 3 * HOUR + 180);
+    assert!(why_not(&rig).await.contains("viac ako 2 hodiny"));
+}
+
+/// The next server has another setting for YouTube.
+#[tokio::test]
+async fn a_plan_goes_out_only_to_those_whom_the_person_was_shown() {
+    let rig = Rig::new().await;
+    let mut other = wish(wall(HOUR));
+    other["visibility"] = json!("private");
+    let (status, told) = say(&rig, "plan", &other).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{told}");
+    planned(&rig, HOUR).await;
+    let settings = Settings { youtube_privacy: "private".into(), ..rig.settings.clone() };
+    let copy = copy_of(rig.folder.path());
+    let next = Rig::start(Door::Open("Ja".into()), rig.fake.clone(), settings, copy).await;
+    assert!(why_not(&next).await.contains("teraz je nastavené súkromné"));
+    next.app.begin_plans();
+    go(&next, HOUR + 1);
+    assert!(missed(&next).await.contains("teraz je nastavené súkromné"));
+}
+
+#[tokio::test]
+async fn a_file_that_cannot_be_read_now_is_tried_again() {
+    for (file, told) in [("clip.mp4", "nedá prečítať"), ("clip.json", "poškodené")] {
+        let rig = Rig::new().await;
+        rig.app.begin_plans();
+        planned(&rig, HOUR).await;
+        let file = rig.folder.path().join("clips").join(CLIP).join(file);
+        let whole = std::fs::read(&file).unwrap();
+        // Somebody is just putting a new one there.
+        std::fs::remove_file(&file).unwrap();
+        go(&rig, HOUR + 1);
+        a_while().await;
+        assert!(why_not(&rig).await.contains(told));
+        go(&rig, 2 * HOUR);
+        a_while().await;
+        assert!(why_not(&rig).await.contains(told));
+        std::fs::write(&file, whole).unwrap();
+        until("it is out", async || rig.post(YOUTUBE).await.state == State::Published).await;
+        assert_eq!(rig.fake.published().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_file_that_cannot_be_read_for_two_hours_is_given_up() {
+    let rig = Rig::new().await;
+    rig.app.begin_plans();
+    planned(&rig, HOUR).await;
+    std::fs::remove_file(rig.folder.path().join("clips").join(CLIP).join("clip.mp4")).unwrap();
+    go(&rig, 3 * HOUR + 1);
+    let why = missed(&rig).await;
+    assert!(why.contains("viac ako 2 hodiny") && why.contains("nedá prečítať"), "{why}");
+}
+
+/// It sleeps for an hour, unless it is woken.
+#[tokio::test]
+async fn a_new_plan_wakes_the_one_that_publishes() {
+    let rig = Rig::sleepy().await;
+    rig.app.begin_plans();
+    a_while().await;
+    planned(&rig, 2).await;
+    until("it is out", async || rig.post(YOUTUBE).await.state == State::Published).await;
+}
+
+#[tokio::test]
+async fn an_earlier_time_wakes_the_one_that_publishes() {
+    let rig = Rig::sleepy().await;
+    rig.app.begin_plans();
+    let number = planned(&rig, 5 * HOUR).await;
+    a_while().await;
+    let earlier = json!({ "plan": number, "at": wall(2) });
+    assert_eq!(say(&rig, "plan/move", &earlier).await.0, StatusCode::OK);
+    until("it is out", async || rig.post(YOUTUBE).await.state == State::Published).await;
+}
+
+/// So whoever answers a note knows that a clip waits for its time.
+#[tokio::test]
+async fn the_notes_tell_the_time_of_a_plan() {
+    let rig = Rig::new().await;
+    send_note(&rig, "key-0001").await;
+    let at = format!("{}/notes", session(&rig).await);
+    let told = async |path: &str| -> Value {
+        let answer = rig.http.get(format!("{at}{path}")).send().await.unwrap();
+        answer.json::<Value>().await.unwrap()[0]["plan"].clone()
+    };
+    assert_eq!(told("").await, json!(null));
+    let number = planned(&rig, HOUR).await;
+    for path in ["", "/wait"] {
+        let utc: jiff::Timestamp = told(path).await.as_str().expect("no time").parse().unwrap();
+        let left = utc.duration_since(now()).as_secs();
+        assert!((HOUR - 10..=HOUR).contains(&left), "{left}");
+    }
+    say(&rig, "plan/cancel", &json!({ "plan": number })).await;
+    assert_eq!(told("").await, json!(null));
 }
