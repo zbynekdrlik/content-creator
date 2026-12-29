@@ -35,14 +35,19 @@ fn mark(given: &mut Given, all: Vec<(String, Open)>) {
 }
 
 pub async fn comments(State(app): State<App>, Path(slug): Path<String>) -> Answer<Talk> {
-    let out = app.out(Some(&slug))?.pop().ok_or(api::Error::NotFound)?;
+    let out = app.out(Some(&slug))?.pop();
+    if out.is_none() {
+        // A person may have just taken back that it is out, while the page was asking.
+        app.0.clips.find(&slug).ok_or(api::Error::NotFound)?;
+    }
+    let video = out.as_ref().and_then(id_of);
     let commenting = &app.0.services.commenting;
-    let (channel, mut comments) = match id_of(&out) {
+    let (channel, mut comments) = match video {
         Some(id) => commenting.of(id).await,
         None => (None, Comments::NoLink),
     };
     // The login that reads the numbers may know why there are none.
-    let known = id_of(&out).and_then(|id| app.video(id));
+    let known = video.and_then(|id| app.video(id));
     match (&mut comments, known) {
         (Comments::Given(given), _) => {
             mark(given, app.0.store.open_replies(&slug, YOUTUBE, app.reply_time())?);
