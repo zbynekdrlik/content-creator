@@ -44,7 +44,8 @@ struct Last {
     channel: Option<String>,
     /// By the id of the video.
     videos: HashMap<String, Kept>,
-    failed: Option<(Instant, NoAnswer)>,
+    /// The last reading of this video that has failed, until one is good.
+    failed: HashMap<String, (Instant, NoAnswer)>,
 }
 
 #[derive(Clone)]
@@ -74,8 +75,8 @@ impl Last {
     /// Takes in what was read. Days that could not be had now stay as they were.
     fn take(&mut self, ids: &[String], read: &Read, when: &str) {
         self.channel = Some(read.channel.clone());
-        self.failed = None;
         for id in ids {
+            self.failed.remove(id);
             let mut video = read.videos.get(id).cloned();
             if let Some(ReadVideo::Ours(new, Some(_))) = &mut video
                 && let Some(Some(ReadVideo::Ours(old, _))) = self.videos.get(id).map(|k| &k.video)
@@ -148,12 +149,11 @@ impl App {
     /// The videos of which nothing younger than `fresh` is known.
     fn old(&self, out: &[Out], fresh: Option<Duration>) -> Vec<String> {
         let last = self.board();
-        let has_just_failed = last.failed.is_some_and(|(at, _)| at.elapsed() < PAUSE);
-        if fresh.is_some() && has_just_failed {
-            return Vec::new();
-        }
         let is_young = |id: &str| {
-            fresh.is_some_and(|fresh| last.videos.get(id).is_some_and(|kept| kept.is_young(fresh)))
+            let has_just_failed = last.failed.get(id).is_some_and(|(at, _)| at.elapsed() < PAUSE);
+            fresh.is_some_and(|fresh| {
+                has_just_failed || last.videos.get(id).is_some_and(|kept| kept.is_young(fresh))
+            })
         };
         out.iter().filter_map(id_of).filter(|id| !is_young(id)).map(Into::into).collect()
     }
@@ -187,7 +187,8 @@ impl App {
             match read {
                 Err(why) => {
                     tracing::warn!(?why, "the numbers were not read");
-                    last.failed = Some((Instant::now(), why));
+                    let failed = ids.iter().map(|id| (id.clone(), (Instant::now(), why)));
+                    last.failed.extend(failed);
                     return;
                 }
                 Ok(read) => {
@@ -244,7 +245,8 @@ impl App {
             };
             let has_link = id_of(&out).is_some();
             // What is wrong with the login is told once, beside its key.
-            let why = last.failed.map(|(_, why)| why).or(of_days).filter(|_| has_link);
+            let failed = id_of(&out).and_then(|id| last.failed.get(id));
+            let why = failed.map(|(_, why)| *why).or(of_days);
             ClipNumbers {
                 title: title.unwrap_or(if out.title.is_empty() {
                     out.clip.clone()
