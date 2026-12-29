@@ -179,6 +179,8 @@ struct Inner {
     uploads: Vec<Upload>,
     published: Vec<Published>,
     replies: Vec<Reply>,
+    /// How long a call takes, by its name in `calls`.
+    delays: BTreeMap<String, Duration>,
     /// How often TikTok has given a new login.
     logins: usize,
     /// Every call, as "GET /graph/{node}".
@@ -321,6 +323,11 @@ impl Fake {
         self.inner().modes.insert(service.into(), mode);
     }
 
+    /// Makes one call slow, as "GET /graph/{node}".
+    pub fn delay(&self, call: &str, by: Duration) {
+        self.inner().delays.insert(call.into(), by);
+    }
+
     #[must_use]
     pub fn published(&self) -> Vec<Published> {
         self.inner().published.clone()
@@ -410,7 +417,11 @@ impl Fake {
 async fn record(State(fake): State<Fake>, request: Request<Body>, next: Next) -> Response {
     let path = request.extensions().get::<MatchedPath>().map_or("?", MatchedPath::as_str);
     let call = format!("{} {path}", request.method());
+    let delay = fake.inner().delays.get(&call).copied();
     fake.inner().calls.push(call);
+    if let Some(delay) = delay {
+        tokio::time::sleep(delay).await;
+    }
     next.run(request).await
 }
 

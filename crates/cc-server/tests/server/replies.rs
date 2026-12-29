@@ -111,6 +111,37 @@ async fn an_answer_that_nobody_has_seen_is_shown_as_unclear() {
     assert!(given.list[0].unclear.is_some() && given.list[1].unclear.is_none());
 }
 
+const CHANNELS: &str = "GET /youtube-data/youtube/v3/channels";
+const THREADS: &str = "GET /youtube-data/youtube/v3/commentThreads";
+const INSERT: &str = "POST /youtube-data/youtube/v3/comments";
+
+/// The page was told "unknown" while the answer was still waiting to go out.
+#[tokio::test]
+async fn an_answer_that_waits_too_long_before_it_goes_out_never_goes() {
+    let rig = rig().await;
+    for call in [CHANNELS, THREADS] {
+        rig.fake.delay(call, Duration::from_secs(14));
+    }
+    let came = reply(&rig, "press-one").await;
+    let Replied::Refused(why) = came else { panic!("{came:?}") };
+    assert!(why.contains("ani neposlala"), "{why}");
+    // Not later either, when nobody waits any more.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert!(rig.fake.replies().is_empty());
+    assert!(!rig.fake.calls().iter().any(|call| call == INSERT));
+}
+
+/// The server knows the end before the page stops waiting, and says it.
+#[tokio::test]
+async fn an_answer_whose_end_does_not_come_is_unknown_in_time() {
+    let rig = rig().await;
+    rig.fake.delay(INSERT, Duration::from_secs(40));
+    let begun = std::time::Instant::now();
+    assert_eq!(reply(&rig, "press-one").await, Replied::Unknown);
+    assert!(begun.elapsed() < Duration::from_secs(35), "{:?}", begun.elapsed());
+    assert_eq!(audit(&rig).last().unwrap().what, "reply: unknown");
+}
+
 #[tokio::test]
 async fn a_refusal_has_its_reason_and_another_press_may_go() {
     let rig = rig().await;
