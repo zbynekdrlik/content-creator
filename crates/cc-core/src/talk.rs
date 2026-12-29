@@ -207,6 +207,14 @@ mod tests {
         assert!(!words.contains(&None));
     }
 
+    /// Those that wait for an approval are not asked for.
+    #[test]
+    fn no_comment_means_none_that_is_published() {
+        let none = Comments::Given(Given { list: Vec::new(), is_more: false });
+        let words = none.words().unwrap();
+        assert!(words.contains("žiadny zverejnený komentár") && words.contains("YouTube Studiu"));
+    }
+
     #[test]
     fn an_answer_says_something_and_has_an_end() {
         assert!(reply_problem(" \n").is_some());

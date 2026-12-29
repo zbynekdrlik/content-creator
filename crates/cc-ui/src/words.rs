@@ -262,6 +262,13 @@ mod tests {
         assert!(told.contains("kanáli A") && told.contains("kanála B"), "{told}");
     }
 
+    /// Google takes all permissions of the project away at once.
+    #[test]
+    fn taking_the_permission_away_may_end_more_than_the_comments() {
+        assert!(COMMENTS_COULD.contains("aj zverejňovanie a štatistiky"), "{COMMENTS_COULD}");
+        assert!(COMMENTS_COULD.contains("pripojiť znova"));
+    }
+
     #[test]
     fn a_time_is_written_as_in_slovak() {
         assert_eq!(when(28, 12, 9, 5), "28.\u{a0}12. o\u{a0}9:05");

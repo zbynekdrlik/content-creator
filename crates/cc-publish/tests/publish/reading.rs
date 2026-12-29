@@ -43,6 +43,20 @@ async fn the_numbers_of_now_and_of_each_day_are_read() {
 }
 
 #[tokio::test]
+async fn days_before_the_video_was_out_are_no_missing_ones() {
+    let rig = rig().await;
+    rig.fake.behave("youtube-read", Mode::Young);
+    let ReadVideo::Ours(counted, None) = read(&rig).await.unwrap() else { panic!("not ours") };
+    let last = counted.days.last().map(|day| day.date);
+    // It went out five days ago, and YouTube is three days late.
+    for span in Span::ALL {
+        let days = span.days(&counted, last);
+        assert_eq!(days.len(), 3, "{span:?}");
+        assert!(days.iter().all(|(_, numbers)| numbers.is_some()));
+    }
+}
+
+#[tokio::test]
 async fn more_videos_than_fit_in_one_question() {
     let rig = rig().await;
     let ids: Vec<String> = (0..51).map(|id| format!("video{id}")).collect();

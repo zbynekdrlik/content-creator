@@ -85,6 +85,8 @@ pub enum Mode {
     Broken,
     /// An answer to a comment takes six seconds.
     SlowInsert,
+    /// Every video went out five days ago.
+    Young,
     /// The person has not allowed all that was asked for.
     NotAll,
     /// There is nothing yet.
@@ -146,6 +148,7 @@ impl Mode {
             "no-channel" => Self::NoChannel,
             "broken" => Self::Broken,
             "slow-insert" => Self::SlowInsert,
+            "young" => Self::Young,
             "not-all" => Self::NotAll,
             "empty" => Self::Empty,
             _ => return None,
@@ -780,7 +783,7 @@ async fn youtube_now(
         let privacy = if mode == Mode::Private { "private" } else { "public" };
         json!({ "id": id, "statistics": counts, "status": { "privacyStatus": privacy },
             "snippet": { "channelId": channel, "channelTitle": name,
-                "publishedAt": format!("{}T12:00:00Z", days_ago(AGE)) } })
+                "publishedAt": format!("{}T12:00:00Z", days_ago(if mode == Mode::Young { 5 } else { AGE })) } })
     };
     let shown = ids.iter().filter(|id| mode != Mode::Missing && is_out(&fake, id));
     Json(json!({ "items": shown.map(one).collect::<Vec<_>>() })).into_response()
