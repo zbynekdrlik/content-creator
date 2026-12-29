@@ -1,13 +1,17 @@
-//! The page: a list of clips, and one clip with its video and a card for each service.
+//! The page: a list of clips, one clip with its video and a card for each service, and the numbers of
+//! all clips.
 
 mod card;
 mod clip;
+mod connect;
 mod list;
 mod notes;
 mod server;
+mod statistics;
+mod talk;
 mod words;
 
-use cc_core::api::{self, Returned};
+use cc_core::api::{self, Purpose, Returned};
 use leptos::prelude::*;
 use leptos::wasm_bindgen::JsValue;
 
@@ -41,22 +45,30 @@ impl Told {
     }
 }
 
-/// `#/<slug>` is a clip, anything else the list. So the phone's own key "back" works.
+/// `#/<slug>` is a clip, [`api::OVERVIEW`] the numbers of all, anything else the list. So the phone's
+/// own key "back" works.
 fn slug_in_address() -> Option<String> {
     let hash = window().location().hash().unwrap_or_default();
     hash.strip_prefix("#/").filter(|slug| !slug.is_empty()).map(Into::into)
 }
 
+fn is_overview() -> bool {
+    window().location().hash().is_ok_and(|hash| hash == api::OVERVIEW)
+}
+
 /// What came of connecting YouTube, when the server has just led the person back with it. It is told
 /// once: the address is without it afterwards.
-fn returned() -> Option<Returned> {
+fn returned() -> Option<(Purpose, Returned)> {
     let location = window().location();
     let search = location.search().ok().filter(|search| !search.is_empty())?;
     let clean = format!("/{}", location.hash().unwrap_or_default());
     if let Ok(history) = window().history() {
         let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&clean));
     }
-    Returned::from_key(search.strip_prefix("?youtube=")?)
+    let (purpose, key) = search.strip_prefix('?')?.split_once('=')?;
+    let all = [Purpose::Publish, Purpose::Read, Purpose::Comment];
+    let purpose = all.into_iter().find(|one| one.key() == purpose)?;
+    Some((purpose, Returned::from_key(key)?))
 }
 
 #[component]
@@ -64,6 +76,7 @@ fn Page() -> impl IntoView {
     let told = Told { clips: RwSignal::new(None), trouble: RwSignal::new(None) };
     provide_context(told);
     provide_context(card::Unsaved::new());
+    provide_context(talk::Drafts::default());
     leptos::task::spawn_local(server::follow(move || told.load()));
 
     let version = RwSignal::new(String::new());
@@ -74,9 +87,9 @@ fn Page() -> impl IntoView {
     });
 
     let came = RwSignal::new(returned());
-    let address = RwSignal::new(slug_in_address());
+    let address = RwSignal::new((slug_in_address(), is_overview()));
     let _ = window_event_listener(leptos::ev::hashchange, move |_| {
-        address.set(slug_in_address());
+        address.set((slug_in_address(), is_overview()));
         came.set(None);
         window().scroll_to_with_x_and_y(0.0, 0.0);
     });
@@ -86,9 +99,9 @@ fn Page() -> impl IntoView {
     };
 
     let came = move || {
-        came.get().map(|came| {
+        came.get().map(|(purpose, came)| {
             let class = if came.is_good() { "came good" } else { "came" };
-            view! { <p class=class role="status">{came.words()}</p> }
+            view! { <p class=class role="status">{came.words_of(purpose)}</p> }
         })
     };
 
@@ -97,8 +110,9 @@ fn Page() -> impl IntoView {
         <main>
             {came}
             {move || match address.get() {
-                Some(slug) => view! { <clip::ClipPage slug /> }.into_any(),
-                None => view! { <list::List /> }.into_any(),
+                (_, true) => view! { <statistics::Overview /> }.into_any(),
+                (Some(slug), _) => view! { <clip::ClipPage slug /> }.into_any(),
+                (None, _) => view! { <list::List /> }.into_any(),
             }}
         </main>
         <footer>

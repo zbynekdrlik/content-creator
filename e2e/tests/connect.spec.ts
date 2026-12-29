@@ -1,26 +1,13 @@
-import { rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import type { Page } from '@playwright/test';
-import { type Clip, expect, test, toConnect } from './rig';
+import { type Clip, expect, fits, putLogin, removeLogins, test, toConnect } from './rig';
 
-const login = join(process.env.E2E_FOLDER!, 'accounts-to-connect', 'youtube.json');
-
-/** A login to YouTube; the fake knows only `fake-refresh-0`. */
-const putLogin = (refresh: string) =>
-  writeFileSync(login, JSON.stringify({ client_id: 'fake-app', client_secret: 'fake-app-word', refresh_token: refresh }));
-
-test.beforeEach(() => rmSync(login, { force: true }));
+test.beforeEach(() => removeLogins());
 
 async function open(page: Page, clip: Clip) {
   await page.goto(`${toConnect}/#/${clip.slug}`);
   await expect(page.getByRole('heading', { name: clip.title })).toBeVisible();
   const card = clip.card('youtube');
   return { card, connect: card.getByRole('button', { name: 'Pripojiť YouTube' }) };
-}
-
-async function fits(page: Page) {
-  const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-  expect(over).toBeLessThanOrEqual(0);
 }
 
 test('YouTube is connected by a key, and the clip goes out as private', async ({ page, clip }) => {

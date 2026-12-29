@@ -161,11 +161,37 @@ pub struct TakeBack {
     pub attempt: i64,
 }
 
+/// What a login to YouTube is for. Each has its own, with its own permissions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Purpose {
+    #[default]
+    Publish,
+    /// Only the numbers of the videos.
+    Read,
+    /// The comments and the answers to them.
+    Comment,
+}
+
+impl Purpose {
+    /// The name in the address with which the person comes back.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Publish => "youtube",
+            Self::Read => "statistics",
+            Self::Comment => "comments",
+        }
+    }
+}
+
 /// `POST /api/connect/youtube`
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Connect {
-    /// The clip whose page the person comes back to.
+    /// The clip whose page the person comes back to. Empty at the page with all numbers.
     pub clip: String,
+    #[serde(default)]
+    pub purpose: Purpose,
 }
 
 /// Where the person says yes, at the service itself.
@@ -174,8 +200,11 @@ pub struct Consent {
     pub address: String,
 }
 
+/// The address of the page with the numbers of all clips. That of a clip begins with `#/`.
+pub const OVERVIEW: &str = "#statistiky";
+
 /// What came of a try to connect YouTube. The server leads the person back to the page with its key
-/// as `?youtube=` in the address.
+/// in the address, as `?youtube=<key>`; the names are those of [`Purpose::key`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Returned {
     Connected,
@@ -187,6 +216,8 @@ pub enum Returned {
     Already,
     TooMuch,
     TooLittle,
+    /// The Google account has no channel.
+    NoChannel,
     /// Google has not given a login.
     Failed,
     /// The login could not be written down.
@@ -194,13 +225,14 @@ pub enum Returned {
 }
 
 impl Returned {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Connected,
         Self::Denied,
         Self::NoTry,
         Self::Already,
         Self::TooMuch,
         Self::TooLittle,
+        Self::NoChannel,
         Self::Failed,
         Self::NotKept,
     ];
@@ -214,6 +246,7 @@ impl Returned {
             Self::Already => "already",
             Self::TooMuch => "too-much",
             Self::TooLittle => "too-little",
+            Self::NoChannel => "no-channel",
             Self::Failed => "failed",
             Self::NotKept => "not-kept",
         }
@@ -250,6 +283,9 @@ impl Returned {
             Self::TooLittle => {
                 "YouTube nie je pripojený: chýba povolenie nahrávať videá. Skúste to znova a povoľte ho."
             }
+            Self::NoChannel => {
+                "YouTube nie je pripojený: vybraný účet Google nemá na YouTube kanál. Skúste to znova a vyberte ten, ktorý kanál má."
+            }
             Self::Failed => {
                 "YouTube nie je pripojený: Google pripojenie nedokončil. Skúste to o chvíľu znova."
             }
@@ -257,6 +293,45 @@ impl Returned {
                 "YouTube nie je pripojený: prihlásenie sa na serveri nepodarilo uložiť. Musí sa na to pozrieť technik."
             }
         }
+    }
+}
+
+impl Returned {
+    /// The same about any of the logins.
+    #[must_use]
+    pub fn words_of(self, purpose: Purpose) -> String {
+        let (what, wanted, key) = match purpose {
+            Purpose::Publish => return self.words().into(),
+            Purpose::Read => ("Štatistiky", "obe povolenia", "Pripojiť štatistiky"),
+            Purpose::Comment => ("Komentáre", "povolenie", "Pripojiť komentáre"),
+        };
+        let why = match self {
+            Self::Connected | Self::Already => {
+                return format!(
+                    "{what} sú pripojené. Pri videu je napísané, ku ktorému kanálu. Overte si, či je to ten správny."
+                );
+            }
+            Self::NoTry => {
+                return format!(
+                    "Toto pripojenie už neplatí: trvalo dlhšie ako 15 minút, už sa použilo, začalo sa novšie alebo ho začal niekto iný. Ak ešte nie je hotové, stlačte „{key}“ znova."
+                );
+            }
+            Self::Denied => "na stránke Google ste to nepovolili. Môžete to skúsiť znova.".into(),
+            Self::TooMuch => {
+                "povolenie by dovolilo viac, než treba, preto sme ho neprijali. Skúste to znova.".into()
+            }
+            Self::TooLittle => {
+                format!("niečo ste nepovolili. Skúste to znova a na stránke Google zaškrtnite {wanted}.")
+            }
+            Self::NoChannel => {
+                "vybraný účet Google nemá na YouTube kanál. Skúste to znova a vyberte ten, ktorý kanál má.".into()
+            }
+            Self::Failed => "Google pripojenie nedokončil. Skúste to o chvíľu znova.".into(),
+            Self::NotKept => {
+                "prihlásenie sa na serveri nepodarilo uložiť. Musí sa na to pozrieť technik.".into()
+            }
+        };
+        format!("{what} nie sú pripojené: {why}")
     }
 }
 
@@ -339,6 +414,11 @@ mod tests {
             assert_eq!(Returned::from_key(one.key()), Some(one));
             // Only one that is connected is called so.
             assert_eq!(one.words().contains("nie je pripojený"), !one.is_good(), "{one:?}");
+            assert_eq!(one.words_of(Purpose::Publish), one.words());
+            for purpose in [Purpose::Read, Purpose::Comment] {
+                let told = one.words_of(purpose);
+                assert_eq!(told.contains("sú pripojené."), one.is_good(), "{told}");
+            }
         }
         assert_eq!(Returned::from_key("else"), None);
     }

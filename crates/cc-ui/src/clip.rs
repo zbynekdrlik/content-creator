@@ -1,9 +1,10 @@
 use cc_core::{NoteState, Service, State, api};
 use leptos::prelude::*;
 
-use crate::Told;
 use crate::card::Card;
 use crate::notes::Notes;
+use crate::talk::Comments;
+use crate::{Told, statistics};
 
 #[component]
 pub fn ClipPage(slug: String) -> impl IntoView {
@@ -52,6 +53,11 @@ pub fn ClipPage(slug: String) -> impl IntoView {
         notes.with(|all| NoteState::of_all(all).is_some_and(NoteState::is_open))
     });
     let stands = RwSignal::new(0);
+    let is_out = Memo::new(move |_| {
+        let post = clip.with(|clip| find(clip.as_ref(), Service::Youtube));
+        post.is_some_and(|post| post.state == State::Published)
+    });
+    let is_told = RwSignal::new(false);
     let address = move || {
         let watched = watched.get()?;
         Some(slug.with_value(|slug| format!("/api/clips/{slug}/video?v={watched}#t=0.1")))
@@ -95,6 +101,12 @@ pub fn ClipPage(slug: String) -> impl IntoView {
                         >
                             "Prehrať nové video"
                         </button>
+                    </Show>
+                    <Show when=move || is_out.get()>
+                        <statistics::OfClip slug=slug.get_value() is_told />
+                        <Show when=move || is_told.get()>
+                            <Comments slug=slug.get_value() />
+                        </Show>
                     </Show>
                     <Notes slug=slug.get_value() notes is_gone watched newest stands />
                 </div>

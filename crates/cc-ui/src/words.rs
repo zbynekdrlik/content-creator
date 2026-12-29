@@ -1,7 +1,10 @@
 //! What the page says about a state. The words of the rules and errors are in `cc-core`.
 
 use cc_core::api::Visibility;
+use cc_core::stats::{Measure, Seen, Span};
 use cc_core::{NoteState, Service, State};
+
+use jiff::civil::Date;
 
 use crate::server;
 
@@ -84,6 +87,89 @@ pub const OVER: &str = "Prihlásenie na YouTube vypršalo alebo ho niekto zruši
 pub const SAVE_FIRST: &str =
     "Najprv uložte rozpísané texty, aj pri ostatných klipoch. Inak by sa stratili.";
 
+/// Before the login that reads the numbers is connected.
+pub const CONNECT_NUMBERS: &str = "Tlačidlo otvorí stránku Google. Vyberte na nej kanál, na ktorom klipy sú, a zaškrtnite obe povolenia. Dovoľujú iba čítať, nič sa nimi nedá zmeniť ani zmazať.";
+
+/// Before the login for the comments is connected.
+pub const CONNECT_COMMENTS: &str = "Tlačidlo otvorí stránku Google. Vyberte na nej kanál, na ktorom klipy sú. Potom tu uvidíte komentáre a budete môcť na ne odpovedať.";
+
+/// What a person has to know before; the address where it can be taken away follows.
+pub const COMMENTS_COULD: &str = "Pozor: toto povolenie by podľa pravidiel Google dovolilo videá aj mazať a meniť, užšie Google na odpovedanie nemá. Náš program ním iba číta komentáre a posiela odpovede, ktoré tu napíšete. Povolenie môžete kedykoľvek zrušiť v účte Google. Google tým môže odpojiť aj zverejňovanie a štatistiky, tie by potom bolo treba pripojiť znova. Zrušíte ho na stránke ";
+
+/// Our own server has not said what came of an answer to a comment.
+pub const REPLY_SILENT: &str = "Server neodpovedal, preto nevieme, či odpoveď odišla. Môžete znova stlačiť „Odpovedať“: tá istá odpoveď nevyjde dvakrát.";
+
+/// Why a clip that is out has no numbers. `channel` is the one of the login.
+pub fn seen(seen: &Seen, channel: Option<&str>, is_reading: bool) -> Option<String> {
+    Some(match seen {
+        Seen::Counted(_) => return None,
+        Seen::NotRead if is_reading => "Načítava sa…".into(),
+        Seen::NotRead => "Štatistiky sme ešte nenačítali.".into(),
+        Seen::NoLink => {
+            "Nevieme, ktoré video na YouTube to je, preto k nemu nemáme štatistiky. Že je zverejnené, potvrdil človek.".into()
+        }
+        Seen::OtherChannel(name) => format!(
+            "Toto video je na kanáli {name}, ale štatistiky čítame z kanála {}. Preto ich nevidíme.",
+            channel.unwrap_or("iného účtu")
+        ),
+        Seen::Missing => {
+            "YouTube nám toto video neukázal. Je zmazané, alebo je súkromné na inom kanáli.".into()
+        }
+    })
+}
+
+/// "26. 12.", with a space that does not break.
+pub fn day(date: Date) -> String {
+    format!("{}.\u{a0}{}.", date.day(), date.month())
+}
+
+/// Which days the numbers are of, and when they were read. `since` is the day on which the one video
+/// went out that they are about.
+pub fn about_numbers(
+    span: Span,
+    read: Option<&str>,
+    last: Option<Date>,
+    since: Option<Date>,
+) -> String {
+    let read = read.map(|read| format!("Načítané {read}. ")).unwrap_or_default();
+    let Some(last) = last else {
+        return format!("{read}Čísla po dňoch dáva YouTube s oneskorením 2 až 3 dni.");
+    };
+    let until = day(last);
+    let first = span.first(last).map(|first| since.map_or(first, |since| first.max(since)));
+    // One that went out after that day has no days yet.
+    match first.filter(|first| *first <= last) {
+        Some(first) => format!(
+            "{read}Čísla sú za dni {} až {until} Novšie dni dáva YouTube s oneskorením 2 až 3 dni.",
+            day(first)
+        ),
+        None if span != Span::All => {
+            format!("{read}Čísla po dňoch dáva YouTube s oneskorením 2 až 3 dni.")
+        }
+        None => format!(
+            "{read}Zdieľania, čas pozerania a stĺpce sú do {until} Novšie dni dáva YouTube s oneskorením 2 až 3 dni."
+        ),
+    }
+}
+
+/// A number as a person reads it. One that was not given is a dash.
+pub fn measured(measure: Measure, value: Option<i64>) -> String {
+    match (measure, value) {
+        (_, None) => "–".into(),
+        (Measure::Minutes, Some(all)) if all >= 60 => {
+            format!("{}\u{a0}h\u{a0}{}\u{a0}min", whole(all / 60), all % 60)
+        }
+        (Measure::Minutes, Some(all)) => format!("{all}\u{a0}min"),
+        (_, Some(value)) => whole(value),
+    }
+}
+
+/// Written as [`number`], also below zero.
+pub fn whole(value: i64) -> String {
+    let sign = if value < 0 { "-" } else { "" };
+    format!("{sign}{}", number(usize::try_from(value.unsigned_abs()).unwrap_or(usize::MAX)))
+}
+
 /// On the label of a note.
 pub const fn note(state: NoteState) -> &'static str {
     match state {
@@ -105,6 +191,12 @@ pub fn not_sent(why: String) -> String {
 /// "28. 12. o 19:05", with spaces that do not break the date.
 pub fn when(day: u32, month: u32, hour: u32, minute: u32) -> String {
     format!("{day}.\u{a0}{month}. o\u{a0}{hour}:{minute:02}")
+}
+
+/// The same of a time in UTC, as it is here.
+pub fn when_of(utc: &str) -> String {
+    let at = js_sys::Date::new(&utc.into());
+    when(at.get_date(), at.get_month() + 1, at.get_hours(), at.get_minutes())
 }
 
 /// "Otvoriť na …"
@@ -154,6 +246,43 @@ mod tests {
     fn the_channel_to_choose_has_a_name() {
         assert!(connect(Some("@nas-kanal")).contains("kanál @nas-kanal,"));
         assert!(connect(None).contains("kanál, na ktorý"));
+    }
+
+    #[test]
+    fn a_number_that_was_not_given_is_a_dash_and_never_a_zero() {
+        assert_eq!(measured(Measure::Shares, None), "–");
+        assert_eq!(measured(Measure::Shares, Some(0)), "0");
+        assert_eq!(measured(Measure::Minutes, Some(59)), "59\u{a0}min");
+        assert_eq!(measured(Measure::Minutes, Some(125)), "2\u{a0}h\u{a0}5\u{a0}min");
+        assert_eq!(whole(-1200), "-1\u{a0}200");
+    }
+
+    #[test]
+    fn the_days_of_the_numbers_are_told() {
+        let last = Some(jiff::civil::date(2026, 12, 26));
+        let told = about_numbers(Span::Week, Some("29. 12. o 9:41"), last, None);
+        assert!(!told.contains(".."), "a date has its own full stop");
+        assert!(told.contains("20.\u{a0}12. až 26.\u{a0}12.") && told.contains("9:41"), "{told}");
+        assert!(about_numbers(Span::All, None, last, None).contains("do 26.\u{a0}12."));
+        assert!(about_numbers(Span::All, None, None, None).contains("s oneskorením"));
+        // The video went out in the middle of the week, or after its last day.
+        let since = |day| Some(jiff::civil::date(2026, 12, day));
+        let told = about_numbers(Span::Week, None, last, since(24));
+        assert!(told.contains("24.\u{a0}12. až 26.\u{a0}12."), "{told}");
+        assert!(!about_numbers(Span::Week, None, last, since(28)).contains("až 26."));
+    }
+
+    #[test]
+    fn a_video_of_another_channel_is_told_with_both_names() {
+        let told = seen(&Seen::OtherChannel("A".into()), Some("B"), false).unwrap();
+        assert!(told.contains("kanáli A") && told.contains("kanála B"), "{told}");
+    }
+
+    /// Google takes all permissions of the project away at once.
+    #[test]
+    fn taking_the_permission_away_may_end_more_than_the_comments() {
+        assert!(COMMENTS_COULD.contains("aj zverejňovanie a štatistiky"), "{COMMENTS_COULD}");
+        assert!(COMMENTS_COULD.contains("pripojiť znova"));
     }
 
     #[test]

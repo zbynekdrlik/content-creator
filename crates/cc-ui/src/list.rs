@@ -1,13 +1,16 @@
 use cc_core::api::{self, Connection};
 use leptos::prelude::*;
 
-use crate::{Told, notes, words};
+use crate::{Told, notes, statistics, words};
 
 #[component]
 pub fn List() -> impl IntoView {
     let told = expect_context::<Told>();
     view! {
-        <h1>"Klipy"</h1>
+        <header class="top">
+            <h1>"Klipy"</h1>
+            {statistics::link()}
+        </header>
         {move || match told.clips.get() {
             None => view! { <p class="quiet">"Načítava sa…"</p> }.into_any(),
             Some(told) if told.clips.is_empty() => {

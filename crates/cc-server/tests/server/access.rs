@@ -99,11 +99,15 @@ async fn without_a_token_there_is_only_the_version() {
     let rig = rig(&team().await).await;
     let video = format!("/api/clips/{CLIP}/video");
     let one = format!("/api/clips/{CLIP}");
-    for path in ["/", "/index.html", "/api/clips", "/api/changes", "/nothing", &*one, &*video] {
+    let numbers = format!("{one}/statistics");
+    let comments = format!("{one}/comments");
+    let new = ["/api/statistics", &*numbers, &*comments];
+    let paths = ["/", "/index.html", "/api/clips", "/api/changes", "/nothing", &*one, &*video];
+    for path in paths.into_iter().chain(new) {
         assert_eq!(ask(&rig, path, None).await.0, StatusCode::FORBIDDEN, "{path}");
     }
     assert_eq!(ask(&rig, "/api/status", None).await.0, StatusCode::OK);
-    for what in ["tiktok/publish", "notes"] {
+    for what in ["tiktok/publish", "notes", "comments/reply", "comments/looked"] {
         let press = format!("{}/api/clips/{CLIP}/{what}", rig.base);
         let answer = rig.http.post(press).json(&json!({})).send().await.unwrap();
         assert_eq!(answer.status(), StatusCode::FORBIDDEN, "{what}");

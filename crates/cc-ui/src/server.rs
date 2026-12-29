@@ -1,3 +1,6 @@
+use cc_core::api::Purpose;
+use cc_core::stats::Statistics;
+use cc_core::talk::{LookedReply, Replied, SendReply, Talk};
 use cc_core::{Service, Text, api};
 use futures_util::StreamExt as _;
 use futures_util::future::{Either, select};
@@ -72,10 +75,44 @@ pub async fn press(
     give(Request::post(&at), &api::Press { seen, fingerprint }).await
 }
 
-/// The address where the person lets us upload to YouTube.
-pub async fn connect(slug: &str) -> Answer<String> {
+/// Of this clip, or of all that are out.
+pub async fn statistics(slug: Option<&str>) -> Answer<Statistics> {
+    let at = match slug {
+        Some(slug) => format!("/api/clips/{slug}/statistics"),
+        None => "/api/statistics".into(),
+    };
+    read(Request::get(&at).send().await).await
+}
+
+pub async fn comments(slug: &str) -> Answer<Talk> {
+    read(Request::get(&format!("/api/clips/{slug}/comments")).send().await).await
+}
+
+/// The server says after a minute at the latest that it does not know. Whoever hears nothing at all
+/// may send the same press once more: the server knows it.
+pub async fn reply(slug: &str, reply: &SendReply) -> Answer<Replied> {
+    let at = format!("/api/clips/{slug}/comments/reply");
+    let sent = std::pin::pin!(give(Request::post(&at), reply));
+    match select(sent, TimeoutFuture::new(90_000)).await {
+        Either::Left((answer, _)) => answer,
+        Either::Right(_) => Err(SILENT.into()),
+    }
+}
+
+/// What came of a press. This sends nothing.
+pub async fn reply_came(slug: &str, key: &str) -> Answer<Replied> {
+    read(Request::get(&format!("/api/clips/{slug}/comments/reply/{key}")).send().await).await
+}
+
+pub async fn looked_reply(slug: &str, looked: &LookedReply) -> Answer<()> {
+    give(Request::post(&format!("/api/clips/{slug}/comments/looked")), looked).await
+}
+
+/// The address where the person lets us use an account at Google.
+pub async fn connect(slug: &str, purpose: Purpose) -> Answer<String> {
     let request = Request::post("/api/connect/youtube");
-    let answer = give::<api::Consent>(request, &api::Connect { clip: slug.into() }).await;
+    let about = api::Connect { clip: slug.into(), purpose };
+    let answer = give::<api::Consent>(request, &about).await;
     answer.map(|consent| consent.address)
 }
 
