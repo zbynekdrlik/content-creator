@@ -1,7 +1,7 @@
 //! What the page says about a state. The words of the rules and errors are in `cc-core`.
 
 use cc_core::api::{self, Connection, Visibility};
-use cc_core::plan::PlanState;
+use cc_core::plan::{PlanState, Stop};
 use cc_core::stats::{Measure, Seen, Span};
 use cc_core::{NoteState, Service, State};
 
@@ -11,9 +11,10 @@ use crate::server;
 
 /// The label beside the name of the service, and its colour.
 pub fn label_of(post: &api::Post) -> (&'static str, &'static str) {
-    match planned(post).map(|plan| plan.state) {
-        Some(PlanState::Waiting) => ("planned", "Naplánované"),
-        Some(PlanState::Missed) => ("failed", "Plán nevyšiel"),
+    match planned(post).map(|plan| (plan.state, &plan.stop)) {
+        Some((PlanState::Waiting, None)) => ("planned", "Naplánované"),
+        Some((PlanState::Waiting, Some(_))) => ("unknown", "Plán stojí"),
+        Some((PlanState::Missed, _)) => ("failed", "Plán nevyšiel"),
         _ => {
             let by_hand = post.connection == Connection::ByHand;
             (post.state.key(), label(post.service, post.state, by_hand))
@@ -83,9 +84,15 @@ pub const fn some_minutes(service: Service) -> &'static str {
     }
 }
 
-/// `why` is what stands in the way of a plan at this moment.
-pub fn would_not(why: &str) -> String {
-    format!("Zatiaľ by nič nevyšlo. {why} Ak to tak ostane, v naplánovanom čase sa nič nezverejní.")
+/// In the list, of a plan that `stop` stands against. The card says it with advice.
+pub fn stopped(stop: &Stop, is_due: bool) -> String {
+    let nothing = if is_due { "" } else { "Nič nevyjde. " };
+    format!("{nothing}{}", stop.words())
+}
+
+/// On the card of the same plan, in the place of when it goes out.
+pub fn was_for(at: DateTime, this_year: i16) -> String {
+    format!("Plán na {}", day_and_time(at, this_year))
 }
 
 pub fn missed(plan: &api::Plan, this_year: i16) -> String {
@@ -358,6 +365,15 @@ mod tests {
         assert!(moment(at(29, 19), 2025).contains("12.\u{a0}2026 o"));
         assert!(goes_out(Service::Tiktok, "v utorok").contains("aplikácie TikTok"));
         assert_eq!(time_of(at(29, 9)), "09:05");
+    }
+
+    #[test]
+    fn a_plan_that_is_stopped_promises_nothing() {
+        assert!(stopped(&Stop::Note, false).starts_with("Nič nevyjde. Po naplánovaní pribudla"));
+        // It is still tried.
+        assert!(!stopped(&Stop::NoVideo, true).contains("Nič nevyjde"));
+        let told = was_for(jiff::civil::date(2026, 12, 29).at(19, 0, 0, 0), 2026);
+        assert_eq!(told.replace('\u{a0}', " "), "Plán na utorok 29. 12. o 19:00");
     }
 
     #[test]

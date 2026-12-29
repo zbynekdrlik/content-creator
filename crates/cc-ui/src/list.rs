@@ -32,10 +32,10 @@ fn Line(clip: api::Clip) -> impl IntoView {
         let (class, label) = words::label_of(&post);
         let plan = words::planned(&post).filter(|plan| plan.state != PlanState::Begun);
         let plan = plan.map(|plan| {
-            let is_stopped = plan.state == PlanState::Waiting && plan.why.is_some();
+            let stopped = plan.stop.as_ref().map(|stop| words::stopped(stop, plan.is_due));
             view! {
                 <span class="planned-for">{words::moment(plan.at, year)} ", " {plan.who.clone()}</span>
-                {is_stopped.then_some(view! { <span class="problem">"Zatiaľ by nič nevyšlo."</span> })}
+                {stopped.map(|words| view! { <span class="problem">{words}</span> })}
             }
         });
         view! {

@@ -63,11 +63,28 @@ pub fn Choose(
             .into_any()
         }
     };
-    let note = move || {
-        let is_new = choosing == Choosing::New;
-        (is_new && has_open_note.get()).then(|| {
-            view! { <p>"K videu je otvorená pripomienka. Naplánuje sa táto verzia."</p> }
-        })
+    // The same question as before a press. Another time is another answer.
+    let is_asked = RwSignal::new(false);
+    Effect::new(move |_| {
+        if !has_open_note.get() {
+            is_asked.set(false);
+        }
+    });
+    Effect::new(move |_| {
+        at.track();
+        is_asked.set(false);
+    });
+    let sure = move || {
+        if let Some(at) = at.get_untracked() {
+            confirm.run(at);
+        }
+    };
+    let press = move |_| {
+        if choosing == Choosing::New && has_open_note.get_untracked() {
+            is_asked.set(true);
+        } else {
+            sure();
+        }
     };
     let label = match choosing {
         Choosing::New => "Potvrdiť plán",
@@ -96,7 +113,6 @@ pub fn Choose(
                 />
             </div>
             <div class="told-plan" aria-live="polite">{told}</div>
-            {note}
             <div class="keys">
                 <button type="button" class="ws-key" on:click=move |_| back.run(())>
                     "Späť"
@@ -104,12 +120,33 @@ pub fn Choose(
                 <button
                     type="button"
                     class="ws-key main"
-                    disabled=move || is_off.get() || at.get().is_none() || is_past()
-                    on:click=move |_| if let Some(at) = at.get_untracked() { confirm.run(at) }
+                    disabled=move || {
+                        is_off.get() || is_asked.get() || at.get().is_none() || is_past()
+                    }
+                    on:click=press
                 >
                     {label}
                 </button>
             </div>
+            // Below the key, so that the second click of a nervous finger does not say yes.
+            <Show when=move || is_asked.get()>
+                <p role="alert">
+                    "K videu je otvorená pripomienka. Naozaj naplánovať túto verziu?"
+                </p>
+                <div class="keys">
+                    <button type="button" class="ws-key" on:click=move |_| is_asked.set(false)>
+                        "Nie, počkať"
+                    </button>
+                    <button
+                        type="button"
+                        class="ws-key main"
+                        disabled=is_off
+                        on:click=move |_| sure()
+                    >
+                        "Áno, naplánovať"
+                    </button>
+                </div>
+            </Show>
         </div>
     }
 }
@@ -128,16 +165,19 @@ pub fn Told(
         let who = view! { <p class="quiet">"Kto plánoval: " {plan.who.clone()}</p> };
         Some(match plan.state {
             PlanState::Waiting => {
-                let when = words::moment(plan.at, year);
-                let why =
-                    plan.why.map(|why| view! { <p class="problem">{words::would_not(&why)}</p> });
-                view! {
-                    <p><strong>{words::goes_out(service, &when)}</strong></p>
-                    {why}
-                    <p class="quiet">{words::some_minutes(service)}</p>
-                    {who}
-                }
-                .into_any()
+                let told = match &plan.stop {
+                    None => view! {
+                        <p><strong>{words::goes_out(service, &words::moment(plan.at, year))}</strong></p>
+                        <p class="quiet">{words::some_minutes(service)}</p>
+                    }
+                    .into_any(),
+                    Some(stop) => view! {
+                        <p>{words::was_for(plan.at, year)}</p>
+                        <p class="problem">{stop.words()} " " {stop.advice(plan.is_due)}</p>
+                    }
+                    .into_any(),
+                };
+                view! { {told} {who} }.into_any()
             }
             PlanState::Missed => {
                 let told = words::missed(&plan, year);

@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use cc_core::api::{self, Connection, Purpose, Visibility};
-use cc_core::plan::PlanState;
+use cc_core::plan::{PlanState, Stop};
 use cc_core::{Service, State, Text, account_name, counts, problems};
 use jiff::civil::DateTime;
 use leptos::prelude::*;
@@ -112,6 +112,21 @@ pub fn Card(
     let plan_is = Memo::new(move |_| plan.with(|p| p.as_ref().map(|p| (p.number, p.state))));
     let is_waiting = Memo::new(move |_| matches!(plan_is.get(), Some((_, PlanState::Waiting))));
     let is_missed = Memo::new(move |_| matches!(plan_is.get(), Some((_, PlanState::Missed))));
+    let is_stopped =
+        Memo::new(move |_| plan.with(|p| p.as_ref().is_some_and(|p| p.stop.is_some())));
+    let is_over = Memo::new(move |_| {
+        plan.with(|p| p.as_ref().is_some_and(|p| p.stop.as_ref().is_some_and(Stop::is_over)))
+    });
+    // Nobody tells the page when the time of a plan has passed and nothing has happened.
+    let good_for = Memo::new(move |_| plan.with(|p| p.as_ref().map_or(0, |p| p.good_for)));
+    let good = until(good_for);
+    Effect::new(move |was_good: Option<bool>| {
+        let is_good = good.with(Option::is_some);
+        if was_good == Some(true) && !is_good && good_for.get_untracked() > 0 {
+            spawn_local(told.load());
+        }
+        is_good
+    });
     // The text of a plan that waits is the one that goes out.
     let is_open = Memo::new(move |_| state.get().edit().is_ok() && !is_waiting.get());
     let is_right = Memo::new(move |_| draft.with(|draft| problems(service, &draft.now).is_empty()));
@@ -177,7 +192,12 @@ pub fn Card(
         choosing.set(None);
     });
     Effect::new(move |_| {
-        if choosing.get() == Some(Choosing::New) && !is_pressable.get() {
+        let is_of_no_use = match choosing.get() {
+            Some(Choosing::New) => !is_pressable.get(),
+            Some(Choosing::Move(_)) => is_over.get(),
+            None => false,
+        };
+        if is_of_no_use {
             choosing.set(None);
         }
     });
@@ -339,12 +359,16 @@ pub fn Card(
                 <plan::Told service plan can_press=is_pressable />
             </div>
             <Show when=move || is_waiting.get()>
-                {move || words::before(visibility.get()).map(|words| view! { <p>{words}</p> })}
+                {move || {
+                    let words = words::before(visibility.get()).filter(|_| !is_stopped.get());
+                    words.map(|words| view! { <p>{words}</p> })
+                }}
                 <p class="quiet">{words::LOCKED}</p>
                 <Show when=move || is_changed.get()>
                     <p class="problem">{words::NOT_IN_PLAN}</p>
                 </Show>
                 <div class="keys">
+                    <Show when=move || !is_over.get()>
                     <button
                         type="button"
                         class="ws-key"
@@ -355,6 +379,7 @@ pub fn Card(
                     >
                         "Zmeniť čas"
                     </button>
+                    </Show>
                     <button type="button" class="ws-key" disabled=is_busy on:click=cancel_plan>
                         "Zrušiť plán"
                     </button>
