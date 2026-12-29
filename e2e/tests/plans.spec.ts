@@ -355,6 +355,9 @@ test('a page left open does not publish over a note that it has not shown', asyn
   await expect(card.getByText('Naozaj zverejniť túto verziu?')).toHaveCount(0);
   await card.getByRole('button', { name: 'Zverejniť' }).click();
   await card.getByRole('button', { name: 'Áno, zverejniť' }).click();
+  await expect.poll(async () => (await clip.published('youtube')).length).toBe(1);
+  // This page hears nothing, so it is loaded anew.
+  await clip.page.reload();
   await isOut(card);
   expect(await clip.published('youtube')).toHaveLength(1);
 });
