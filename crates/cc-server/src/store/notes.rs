@@ -1,5 +1,6 @@
 use cc_core::api::{self, Note, SendNote};
 use cc_core::{NoteRefusal, NoteState};
+use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension as _, Row, ToSql, TransactionBehavior, params};
 
 use super::{Store, broken};
@@ -11,6 +12,7 @@ fn note(row: &Row) -> rusqlite::Result<Note> {
     let state: String = row.get("state")?;
     let state = NoteState::from_key(&state)
         .ok_or_else(|| rusqlite::Error::InvalidColumnType(0, state, rusqlite::types::Type::Text))?;
+    let plan: Option<i64> = row.get("plan")?;
     Ok(Note {
         id: row.get("id")?,
         clip: row.get("clip")?,
@@ -22,16 +24,21 @@ fn note(row: &Row) -> rusqlite::Result<Note> {
         fingerprint: row.get("fingerprint")?,
         answer: row.get("answer")?,
         key: row.get("key")?,
+        plan: plan.and_then(|at| Timestamp::from_second(at).ok()).map(|at| at.to_string()),
     })
 }
 
+/// Every note with the time at which its clip goes out by itself.
+const NOTES: &str = "SELECT notes.*, (SELECT min(at) FROM plans WHERE plans.clip = notes.clip
+                                      AND plans.state = 'waiting') AS plan FROM notes";
+
 /// `which` is the rest of the question in SQL.
 fn read(db: &Connection, which: &str, with: &[&dyn ToSql]) -> rusqlite::Result<Vec<Note>> {
-    db.prepare_cached(&format!("SELECT * FROM notes {which}"))?.query_map(with, note)?.collect()
+    db.prepare_cached(&format!("{NOTES} {which}"))?.query_map(with, note)?.collect()
 }
 
 fn one(db: &Connection, id: i64) -> rusqlite::Result<Option<Note>> {
-    db.prepare_cached("SELECT * FROM notes WHERE id = ?")?.query_row([id], note).optional()
+    db.prepare_cached(&format!("{NOTES} WHERE id = ?"))?.query_row([id], note).optional()
 }
 
 impl Store {

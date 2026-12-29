@@ -7,6 +7,7 @@ use jiff::tz::{AmbiguousOffset, TimeZone};
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
+use crate::api::Visibility;
 use crate::{Refusal, api};
 
 /// A plan that is late by more than this does not go out by itself.
@@ -46,6 +47,14 @@ impl PlanState {
 #[must_use]
 pub fn is_too_late(at: Timestamp, now: Timestamp) -> bool {
     now.duration_since(at) > SignedDuration::try_from(LATEST).unwrap_or(SignedDuration::ZERO)
+}
+
+/// For so many seconds the page may still say that a waiting plan goes out at its time. Not more than
+/// a week, because that is what a timer of a browser can take.
+#[must_use]
+pub fn good_for(at: Timestamp, now: Timestamp) -> u32 {
+    let left = at.duration_since(now).saturating_add(ON_TIME).as_secs() + 1;
+    u32::try_from(left.clamp(0, 7 * 24 * 60 * 60)).unwrap_or(0)
 }
 
 /// Whether the person is told that it went out late.
@@ -105,13 +114,23 @@ pub fn moment_of(local: DateTime, zone: &TimeZone, now: Timestamp) -> Result<Tim
 }
 
 /// Why nothing goes out by a plan.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Stop {
     TooLate,
+    /// The time has passed and nothing has happened yet.
+    Due,
     NoVideo,
     VideoChanged,
     NoTexts,
     TextChanged,
+    /// A person has written what to change after the plan was made, and it is not answered yet.
+    Note,
+    /// Others would see it than the person was shown.
+    Visibility {
+        planned: Visibility,
+        now: Visibility,
+    },
     NotConnected,
     /// In words: the login is refused, or the text breaks a rule.
     Told(String),
@@ -119,7 +138,27 @@ pub enum Stop {
     State(Refusal),
 }
 
+const fn seen_by(visibility: Visibility) -> &'static str {
+    match visibility {
+        Visibility::Public => "verejné",
+        Visibility::Unlisted => "viditeľné iba s odkazom",
+        Visibility::Private => "súkromné",
+    }
+}
+
 impl Stop {
+    /// It is about another video or text now, so this plan is of no use any more.
+    #[must_use]
+    pub const fn is_over(&self) -> bool {
+        matches!(self, Self::VideoChanged | Self::TextChanged)
+    }
+
+    /// A file may just be written, so it is looked at again as long as the plan is not too late.
+    #[must_use]
+    pub const fn is_unreadable(&self) -> bool {
+        matches!(self, Self::NoVideo | Self::NoTexts)
+    }
+
     /// For the person at the page.
     #[must_use]
     pub fn words(&self) -> String {
@@ -127,13 +166,42 @@ impl Stop {
             Self::TooLate => {
                 "Od naplánovaného času prešli viac ako 2 hodiny, napríklad preto, že server nebežal.".into()
             }
+            Self::Due => "Naplánovaný čas už prešiel a klip ešte nevyšiel.".into(),
             Self::NoVideo => "Video na serveri nie je alebo sa nedá prečítať.".into(),
             Self::VideoChanged => "Video sa od naplánovania zmenilo.".into(),
             Self::NoTexts => "Texty ku klipu chýbajú alebo sú poškodené.".into(),
             Self::TextChanged => "Text sa od naplánovania zmenil.".into(),
+            Self::Note => "Po naplánovaní pribudla pripomienka a ešte nie je vybavená.".into(),
+            Self::Visibility { planned, now } => format!(
+                "Pri plánovaní malo byť video {}, teraz je nastavené {}.",
+                seen_by(*planned),
+                seen_by(*now)
+            ),
             Self::NotConnected => api::Error::NotConnected.words(),
             Self::Told(words) => words.clone(),
             Self::State(refusal) => api::Error::State(*refusal).words(),
+        }
+    }
+
+    /// What it means while the plan waits, and what the person can do.
+    #[must_use]
+    pub const fn advice(&self, is_due: bool) -> &'static str {
+        match self {
+            Self::VideoChanged => {
+                "Podľa tohto plánu už nič nevyjde. Zrušte ho, pozrite si nové video a naplánujte znova."
+            }
+            Self::TextChanged => {
+                "Podľa tohto plánu už nič nevyjde. Zrušte ho, pozrite si nový text a naplánujte znova."
+            }
+            Self::Note => {
+                "Preto nič nevyjde. Keď bude vybavená a video aj text ostanú rovnaké, plán znova platí. Ak chcete zverejniť túto verziu aj tak, zrušte plán a naplánujte ju znova."
+            }
+            Self::TooLate => "Samo už nič nevyjde. Zrušte plán a rozhodnite, čo ďalej.",
+            _ if is_due => "Skúšame to ďalej, najneskôr 2 hodiny po naplánovanom čase.",
+            Self::Visibility { .. } => {
+                "Ak to tak ostane, nič nevyjde. Ak to tak má byť, zrušte plán a naplánujte znova."
+            }
+            _ => "Ak to tak ostane, v naplánovanom čase nič nevyjde.",
         }
     }
 }
@@ -188,6 +256,25 @@ mod tests {
         assert!(!is_too_late(at, after(-60)) && !is_too_late(at, after(2 * 60 * 60)));
         assert!(is_too_late(at, after(2 * 60 * 60 + 1)));
         assert!(!is_late(at, after(30)) && is_late(at, after(60 * 60)));
+        // As soon as this is over, it is late.
+        for now in [-60, 0, 119] {
+            assert!(is_late(at, after(now + i64::from(good_for(at, after(now))))));
+        }
+        assert_eq!((good_for(at, after(9999)), good_for(at, after(-9_999_999))), (0, 604_800));
+    }
+
+    #[test]
+    fn only_another_video_or_text_ends_a_plan_for_good() {
+        let seen = Stop::Visibility { planned: Visibility::Public, now: Visibility::Private };
+        assert!(seen.words().contains("malo byť video verejné, teraz je nastavené súkromné"));
+        for stop in [Stop::VideoChanged, Stop::TextChanged] {
+            assert!(stop.is_over() && stop.advice(true).contains("už nič nevyjde. Zrušte ho"));
+        }
+        for stop in [seen, Stop::Note, Stop::NoVideo, Stop::NoTexts, Stop::NotConnected, Stop::Due]
+        {
+            assert!(!stop.is_over() && !stop.advice(false).contains("už nič"), "{stop:?}");
+        }
+        assert!(Stop::NoVideo.advice(true).contains("Skúšame to ďalej"));
     }
 
     #[test]

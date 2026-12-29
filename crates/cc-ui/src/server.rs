@@ -1,4 +1,4 @@
-use cc_core::api::Purpose;
+use cc_core::api::{Purpose, Visibility};
 use cc_core::stats::Statistics;
 use cc_core::talk::{LookedReply, Replied, SendReply, Talk};
 use cc_core::{Service, Text, api};
@@ -76,16 +76,17 @@ pub async fn press(
     give(Request::post(&at), &api::Press { seen, fingerprint }).await
 }
 
-/// As [`press`], at a time on the wall.
+/// As [`press`], at a time on the wall. `visibility` is what the card says about who will see it.
 pub async fn plan(
     slug: &str,
     service: Service,
     seen: Text,
     fingerprint: String,
     at: DateTime,
+    visibility: Visibility,
 ) -> Answer<api::Clip> {
     let to = format!("{}/plan", post(slug, service));
-    give(Request::post(&to), &api::MakePlan { seen, fingerprint, at }).await
+    give(Request::post(&to), &api::MakePlan { seen, fingerprint, at, visibility }).await
 }
 
 /// `plan` is the number of the one that the person was shown, also below.

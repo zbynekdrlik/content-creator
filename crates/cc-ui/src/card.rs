@@ -192,7 +192,8 @@ pub fn Card(
                 Choosing::New => {
                     let seen = draft.with_untracked(|draft| draft.now.clone());
                     let watched = watched.get_untracked().unwrap_or_default();
-                    server::plan(&slug, service, seen, watched, at).await
+                    let seen_by = visibility.get_untracked();
+                    server::plan(&slug, service, seen, watched, at, seen_by).await
                 }
                 Choosing::Move(plan) => server::move_plan(&slug, service, plan, at).await,
             });

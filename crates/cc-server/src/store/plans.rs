@@ -1,6 +1,7 @@
 //! The plans. One waits until its time, and then it is used once: it is taken and the attempt is made
 //! in the same transaction.
 
+use cc_core::api::Visibility;
 use cc_core::plan::{PlanState, is_too_late};
 use cc_core::{Refusal, Service, Text, api};
 use jiff::Timestamp;
@@ -18,14 +19,34 @@ pub struct Plan {
     pub who: String,
     pub fingerprint: String,
     pub text: Text,
+    pub visibility: Visibility,
+    after_note: i64,
+    /// A person has written what to change since the plan was made, and it is not answered yet.
+    pub has_new_note: bool,
     pub state: PlanState,
     pub why: Option<String>,
     pub ended: Option<Timestamp>,
     pub attempt: Option<i64>,
 }
 
+/// What the person had before their eyes: nothing else goes out.
+#[derive(Clone, Copy)]
+pub struct Seen<'a> {
+    pub text: &'a Text,
+    pub fingerprint: &'a str,
+    pub visibility: Visibility,
+}
+
 const COLUMNS: &str =
-    "number, clip, service, at, who, fingerprint, title, text, state, why, ended, attempt";
+    "number, clip, service, at, who, fingerprint, title, text, state, why, ended, attempt, visibility,
+     after_note, EXISTS (SELECT 1 FROM notes WHERE notes.clip = plans.clip
+                         AND notes.id > plans.after_note AND notes.state <> 'done')";
+
+const SEEN_BY: [(&str, Visibility); 3] = [
+    ("public", Visibility::Public),
+    ("unlisted", Visibility::Unlisted),
+    ("private", Visibility::Private),
+];
 
 fn wrong(at: usize, what: impl std::fmt::Display) -> rusqlite::Error {
     let error = format!("not to be understood: {what}").into();
@@ -35,6 +56,12 @@ fn wrong(at: usize, what: impl std::fmt::Display) -> rusqlite::Error {
 fn time(line: &Line, at: usize) -> rusqlite::Result<Option<Timestamp>> {
     let seconds: Option<i64> = line.get(at)?;
     seconds.map(|s| Timestamp::from_second(s).map_err(|e| wrong(at, e))).transpose()
+}
+
+fn visibility(line: &Line, at: usize) -> rusqlite::Result<Visibility> {
+    let key: String = line.get(at)?;
+    let known = SEEN_BY.iter().find(|(one, _)| *one == key);
+    known.map(|(_, visibility)| *visibility).ok_or_else(|| wrong(at, key))
 }
 
 fn plan(line: &Line) -> rusqlite::Result<Plan> {
@@ -51,6 +78,9 @@ fn plan(line: &Line) -> rusqlite::Result<Plan> {
         why: line.get(9)?,
         ended: time(line, 10)?,
         attempt: line.get(11)?,
+        visibility: visibility(line, 12)?,
+        after_note: line.get(13)?,
+        has_new_note: line.get(14)?,
     })
 }
 
@@ -89,11 +119,23 @@ fn wanted(db: &Connection, of: Of, number: i64) -> Result<Plan, api::Error> {
 
 /// Puts a plan in the place of the last one and says its number.
 fn put(db: &Connection, plan: &Plan) -> rusqlite::Result<i64> {
-    let Plan { clip, service, at, who, fingerprint, text, .. } = plan;
+    let Plan { clip, service, at, who, fingerprint, text, after_note, .. } = plan;
+    let visibility = SEEN_BY.iter().find(|(_, one)| *one == plan.visibility).map(|(key, _)| *key);
     db.execute(
-        "INSERT OR REPLACE INTO plans (clip, service, at, who, fingerprint, title, text)
-         VALUES (?, ?, ?, ?, ?, ?, ?)",
-        params![clip, service.key(), at.as_second(), who, fingerprint, text.title, text.text],
+        "INSERT OR REPLACE INTO plans
+             (clip, service, at, who, fingerprint, title, text, visibility, after_note)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        params![
+            clip,
+            service.key(),
+            at.as_second(),
+            who,
+            fingerprint,
+            text.title,
+            text.text,
+            visibility,
+            after_note
+        ],
     )?;
     Ok(db.last_insert_rowid())
 }
@@ -164,11 +206,10 @@ impl Store {
         &self,
         of: Of,
         who: &str,
-        seen: &Text,
-        fingerprint: &str,
+        Seen { text: seen, fingerprint, visibility }: Seen,
         at: Timestamp,
     ) -> Result<(), api::Error> {
-        let new = Plan {
+        let mut new = Plan {
             number: 0,
             clip: of.clip.into(),
             service: of.service,
@@ -176,6 +217,9 @@ impl Store {
             who: who.into(),
             fingerprint: fingerprint.into(),
             text: seen.clone(),
+            visibility,
+            after_note: 0,
+            has_new_note: false,
             state: PlanState::Waiting,
             why: None,
             ended: None,
@@ -183,6 +227,10 @@ impl Store {
         };
         self.plans(|db| {
             is_free(db, of)?;
+            // Whoever plans now knows of the notes that are there.
+            let last = "SELECT ifnull(max(id), 0) FROM notes WHERE clip = ?";
+            let last = db.query_row(last, [of.clip], |row| row.get(0));
+            new.after_note = last.map_err(|e| broken(&e))?;
             // Nothing of the post is written: that is for the attempt.
             begin_attempt(&mut read(db, of).map_err(|e| broken(&e))?, seen)?;
             put(db, &new)
@@ -191,7 +239,7 @@ impl Store {
         })
     }
 
-    /// Another time for the same video and text.
+    /// Another time for the same video and text. A note that stops the plan still does.
     ///
     /// # Errors
     /// When this plan does not wait any more.
@@ -241,6 +289,9 @@ impl Store {
             if now < plan.at || is_too_late(plan.at, now) {
                 return Err(api::Error::State(Refusal::OldPlan));
             }
+            if plan.has_new_note {
+                return Err(api::Error::State(Refusal::OpenNote));
+            }
             begin_attempt(row, &plan.text)?;
             end(db, &plan, "begun", None, row.attempt + 1, now)
                 .and_then(|()| audit(db, &plan, "server", "plan: begun", None))
@@ -286,11 +337,12 @@ impl Store {
 
     /// The plans to be seen also without the folder of the clip: those that wait, and for a day those
     /// by which nothing went out.
-    pub(super) fn open_plans(&self) -> Result<Vec<(String, Service)>, api::Error> {
+    pub(super) fn open_plans(&self, now: Timestamp) -> Result<Vec<(String, Service)>, api::Error> {
         let mut all = self.waiting_plans()?;
         let missed = self.some_plans("state = 'missed'")?.into_iter();
-        let is_young =
-            |plan: &Plan| plan.ended.is_some_and(|ended| super::now() - ended.as_second() < A_DAY);
+        let is_young = |plan: &Plan| {
+            plan.ended.is_some_and(|ended| now.as_second() - ended.as_second() < A_DAY)
+        };
         all.extend(missed.filter(is_young));
         Ok(all.into_iter().map(|plan| (plan.clip, plan.service)).collect())
     }
@@ -323,6 +375,10 @@ mod tests {
         Timestamp::from_second(AT + seconds).unwrap()
     }
 
+    fn seen(text: &Text) -> Seen<'_> {
+        Seen { text, fingerprint: "f", visibility: Visibility::Public }
+    }
+
     fn text(text: &str) -> Text {
         Text { title: String::new(), text: text.into() }
     }
@@ -336,7 +392,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let store = Store::open(folder.path()).unwrap();
         let one = text("a");
-        store.make_plan(of(&one), "Jana", &one, "f", at(0)).unwrap();
+        store.make_plan(of(&one), "Jana", seen(&one), at(0)).unwrap();
         let number = store.waiting_plans().unwrap()[0].number;
         (folder, store, one, number)
     }
@@ -407,7 +463,7 @@ mod tests {
         assert_eq!(store.take_plan(of(&one), number, at(1)), look);
         assert_eq!(
             store
-                .make_plan(of(&one), "Jana", &one, "f", at(60))
+                .make_plan(of(&one), "Jana", seen(&one), at(60))
                 .map(|()| store.post(of(&one)).unwrap()),
             look
         );
@@ -429,7 +485,7 @@ mod tests {
         let (_folder, store, one, number) = planned();
         assert_eq!(store.save(of(&one), "a", &one, text("b")), Err(PLANNED));
         assert_eq!(store.press(of(&one), "a", &one), Err(PLANNED));
-        assert_eq!(store.make_plan(of(&one), "a", &one, "f", at(9)), Err(PLANNED));
+        assert_eq!(store.make_plan(of(&one), "a", seen(&one), at(9)), Err(PLANNED));
         // Another service has nothing to do with it.
         let youtube = Of { service: Service::Youtube, ..of(&one) };
         assert!(store.press(youtube, "a", &one).is_ok());
@@ -456,7 +512,7 @@ mod tests {
         assert_eq!((all.len(), &*all[0].who, all[0].at, &all[0].text), (1, "Eva", at(60), &one));
         // The number of one that was cancelled does not come back.
         store.cancel_plan(of(&one), "Eva", all[0].number, at(0)).unwrap();
-        store.make_plan(of(&one), "Eva", &one, "f", at(60)).unwrap();
+        store.make_plan(of(&one), "Eva", seen(&one), at(60)).unwrap();
         assert!(store.waiting_plans().unwrap()[0].number > all[0].number);
         let last = ("Eva", "plan: made");
         let lines =
@@ -478,7 +534,10 @@ mod tests {
         };
         store.send_note("iny", "a", &note("key-0001")).unwrap();
         store.send_note("klip", "a", &note("key-0002")).unwrap();
-        assert!(store.take_plan(of(&one), number, at(0)).is_err());
+        assert_eq!(
+            store.take_plan(of(&one), number, at(0)),
+            Err(api::Error::State(Refusal::OpenNote))
+        );
         assert_eq!(store.post(of(&one)).unwrap().attempt, 0);
         store.answer_note(2, "Hotovo.").unwrap();
         assert!(store.take_plan(of(&one), number, at(0)).is_ok());
@@ -494,7 +553,7 @@ mod tests {
         let plan = store.plan("klip", Service::Instagram).unwrap().unwrap();
         assert_eq!((plan.state, plan.why.as_deref()), (PlanState::Missed, Some("Text sa zmenil.")));
         assert_eq!(store.waiting_plans().unwrap(), []);
-        assert!(store.make_plan(of(&two), "Jana", &two, "f", at(60)).is_ok());
-        assert_eq!(store.make_plan(of(&one), "Jana", &one, "f", at(60)), Err(PLANNED));
+        assert!(store.make_plan(of(&two), "Jana", seen(&two), at(60)).is_ok());
+        assert_eq!(store.make_plan(of(&one), "Jana", seen(&one), at(60)), Err(PLANNED));
     }
 }

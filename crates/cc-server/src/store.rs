@@ -12,7 +12,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use cc_core::{Refusal, Service, State, Text, api};
 use cc_publish::{Done, Failure};
 pub use counts::{Count, Out};
-pub use plans::Plan;
+use jiff::Timestamp;
+pub use plans::{Plan, Seen};
 pub use replies::{Begun, Reply};
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 
@@ -477,11 +478,11 @@ impl Store {
 
     /// What somebody may still have to decide, also without the folder of the clip: the results that
     /// are open, the plans that wait, and for a day the results that a person has decided and may take
-    /// back, and the plans by which nothing went out.
+    /// back, and the plans by which nothing went out; those by the `clock` of the plans.
     ///
     /// # Errors
     /// When the database is broken.
-    pub fn open_posts(&self) -> Result<Vec<(String, Service)>, api::Error> {
+    pub fn open_posts(&self, clock: Timestamp) -> Result<Vec<(String, Service)>, api::Error> {
         let mut open = self.attempts("state IN ('publishing', 'unknown')")?;
         for attempt in self.attempts("state = 'published' AND by_hand = 1")? {
             let decided = self.attempt(&attempt)?.decided;
@@ -490,7 +491,7 @@ impl Store {
             }
         }
         let mut open: Vec<_> = open.into_iter().map(|one| (one.clip, one.service)).collect();
-        open.extend(self.open_plans()?);
+        open.extend(self.open_plans(clock)?);
         open.sort_unstable();
         open.dedup();
         Ok(open)

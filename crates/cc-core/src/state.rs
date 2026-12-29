@@ -35,6 +35,8 @@ pub enum Refusal {
     OldAttempt,
     /// It waits for its time; the plan has to be cancelled first.
     Planned,
+    /// A note is newer than the plan and not answered yet.
+    OpenNote,
     /// This is about a plan that does not wait any more, or was moved.
     OldPlan,
 }

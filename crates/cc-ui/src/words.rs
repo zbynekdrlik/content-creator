@@ -365,8 +365,17 @@ mod tests {
         let at = |hour| jiff::civil::date(2026, 12, 29).at(hour, 0, 0, 0);
         let state = PlanState::Missed;
         let why = Some("Video sa zmenilo.".into());
-        let mut plan =
-            api::Plan { number: 1, at: at(19), who: "Jana".into(), state, why, late: None };
+        let mut plan = api::Plan {
+            number: 1,
+            at: at(19),
+            who: "Jana".into(),
+            state,
+            why,
+            stop: None,
+            is_due: false,
+            good_for: 0,
+            late: None,
+        };
         let told = missed(&plan, 2026);
         assert!(
             told.contains("nič sa nezverejnilo") && told.ends_with("Video sa zmenilo."),

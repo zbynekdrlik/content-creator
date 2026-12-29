@@ -146,7 +146,7 @@ impl Rig {
         let addresses = [(Service::Facebook, ADDRESS.to_owned())].into();
         let store = Store::open(&at.join("data")).unwrap();
         let clips = Clips::new(at.join("clips"));
-        let app = App::new(door, clips, store, services, addresses, address, look_after);
+        let app = App::new(door, clips, store, services, addresses, address, look_after).unwrap();
         let ahead = Arc::new(AtomicI64::new(0));
         let shift = ahead.clone();
         let now = move || now() + SignedDuration::from_secs(shift.load(Ordering::SeqCst));

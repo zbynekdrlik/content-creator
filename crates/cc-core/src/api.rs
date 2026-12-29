@@ -3,7 +3,7 @@
 use jiff::civil::DateTime;
 use serde::{Deserialize, Serialize};
 
-use crate::plan::PlanState;
+use crate::plan::{PlanState, Stop};
 use crate::{NoteRefusal, NoteState, Refusal, Service, State, Text};
 
 /// `GET /api/status`
@@ -55,6 +55,9 @@ pub struct Note {
     pub answer: Option<String>,
     /// See [`SendNote`].
     pub key: String,
+    /// When this clip goes out by itself, in UTC: the earliest of the plans that wait.
+    #[serde(default)]
+    pub plan: Option<String>,
 }
 
 /// `POST /api/clips/{slug}/notes`
@@ -141,8 +144,14 @@ pub struct Plan {
     /// Who has chosen this time.
     pub who: String,
     pub state: PlanState,
-    /// Why nothing went out, or nothing would if the time were now.
+    /// In words: why nothing went out, or nothing would if the time were now.
     pub why: Option<String>,
+    /// The same while the plan waits.
+    pub stop: Option<Stop>,
+    /// The time has come.
+    pub is_due: bool,
+    /// After so many seconds a plan that waits with nothing against it has to be asked for anew.
+    pub good_for: u32,
     /// When it has begun, if that was late.
     pub late: Option<DateTime>,
 }
@@ -154,6 +163,8 @@ pub struct MakePlan {
     pub seen: Text,
     pub fingerprint: String,
     pub at: DateTime,
+    /// Who will see the video, as the page has said it.
+    pub visibility: Visibility,
 }
 
 /// `POST /api/clips/{slug}/{service}/plan/move`
@@ -422,6 +433,7 @@ impl Error {
             }
             Self::State(Refusal::NothingToConfirm) => "Stav klipu sa medzitým zmenil.".into(),
             Self::State(Refusal::Planned) => "Klip je naplánovaný. Najprv zrušte plán.".into(),
+            Self::State(Refusal::OpenNote) => Stop::Note.words(),
             Self::State(Refusal::OldPlan) => {
                 "Tento plán už neplatí, medzitým sa zmenil. Pozrite si, ako je na tom teraz.".into()
             }

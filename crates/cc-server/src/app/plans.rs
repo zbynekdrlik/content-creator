@@ -6,20 +6,16 @@ use std::time::Duration;
 use axum::extract::{Path, State};
 use axum::{Extension, Json};
 use cc_core::api::{self, Connection};
-use cc_core::plan::{PlanState, Stop, is_late, is_too_late, moment_of};
+use cc_core::plan::{PlanState, Stop, good_for, is_late, is_too_late, moment_of};
 use cc_core::{Refusal, Service, State as PostState, Text, problems};
 use cc_publish::Video;
 use jiff::Timestamp;
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
 
-use super::{Answer, App, Who, here};
+use super::{Answer, App, Who};
 use crate::clips::Found;
-use crate::store::{Attempt, Of, Plan, Row};
-
-fn local(at: Timestamp) -> DateTime {
-    here().to_datetime(at)
-}
+use crate::store::{Attempt, Of, Plan, Row, Seen};
 
 /// The moment that a person means by a time on the wall.
 fn moment(at: DateTime, now: Timestamp, zone: &TimeZone) -> Result<Timestamp, api::Error> {
@@ -75,34 +71,44 @@ impl App {
         Ok(())
     }
 
-    /// The attempt that the plan has begun, with what goes out. Nothing when nothing goes out.
+    /// The attempt that the plan has begun, with what goes out. Nothing when nothing goes out, or not
+    /// yet.
     fn take(&self, plan: &Plan) -> Result<Option<(Attempt, Video, Text)>, api::Error> {
         let (found, proposal) = self.of_plan(plan);
         let of = Of { clip: &plan.clip, service: plan.service, proposal: &proposal };
         let row = self.0.store.post(of)?;
+        // As it is now: while the ones before it were looked at, a note may have been answered.
+        let last = self.0.store.plan(&plan.clip, plan.service)?;
+        let is_same = |last: &Plan| (last.number, last.state) == (plan.number, plan.state);
+        let Some(plan) = last.filter(is_same) else { return Ok(None) };
         // Reading a new video takes a while, so the clock is looked at after it.
-        let video = self.stop(plan, found.as_ref(), &row);
+        let video = self.stop(&plan, found.as_ref(), &row);
         let now = self.0.clock.now();
-        let stop = if is_too_late(plan.at, now) {
-            Stop::TooLate
-        } else {
-            match video {
-                Err(stop) => stop,
-                Ok(video) => match self.0.store.take_plan(of, plan.number, now) {
-                    Ok(row) => {
-                        let (clip, service) = (plan.clip.clone(), plan.service);
-                        let attempt = Attempt { clip, service, number: row.attempt };
-                        return Ok(Some((attempt, video, row.text)));
-                    }
-                    Err(api::Error::Changed) => Stop::TextChanged,
-                    // It was moved or cancelled a moment ago.
-                    Err(api::Error::State(Refusal::OldPlan)) => return Ok(None),
-                    Err(api::Error::State(refusal)) => Stop::State(refusal),
-                    Err(error) => return Err(error),
-                },
+        let is_too_late = is_too_late(plan.at, now);
+        let why = match video {
+            Err(stop) if stop.is_unreadable() => {
+                if !is_too_late {
+                    tracing::warn!(clip = plan.clip, ?stop, "a plan is due and is tried again");
+                    return Ok(None);
+                }
+                format!("{} {}", Stop::TooLate.words(), stop.words())
             }
+            _ if is_too_late => Stop::TooLate.words(),
+            Err(stop) => stop.words(),
+            Ok(video) => match self.0.store.take_plan(of, plan.number, now) {
+                Ok(row) => {
+                    let (clip, service) = (plan.clip.clone(), plan.service);
+                    let attempt = Attempt { clip, service, number: row.attempt };
+                    return Ok(Some((attempt, video, row.text)));
+                }
+                Err(api::Error::Changed) => Stop::TextChanged.words(),
+                // It was moved or cancelled a moment ago.
+                Err(api::Error::State(Refusal::OldPlan)) => return Ok(None),
+                Err(api::Error::State(refusal)) => Stop::State(refusal).words(),
+                Err(error) => return Err(error),
+            },
         };
-        match self.0.store.miss_plan(of, plan.number, &stop.words(), now) {
+        match self.0.store.miss_plan(of, plan.number, &why, now) {
             Ok(()) | Err(api::Error::State(_)) => Ok(None),
             Err(error) => Err(error),
         }
@@ -126,19 +132,36 @@ impl App {
         if row.text != plan.text {
             return Err(Stop::TextChanged);
         }
+        let video = self.open(found).map_err(|_| Stop::NoVideo)?;
+        if video.fingerprint() != plan.fingerprint {
+            return Err(Stop::VideoChanged);
+        }
+        if plan.has_new_note {
+            return Err(Stop::Note);
+        }
+        let (planned, now) = (plan.visibility, self.0.services.visibility(plan.service));
+        if planned != now {
+            return Err(Stop::Visibility { planned, now });
+        }
         match self.0.services.connection(plan.service) {
             Connection::Ready => {}
             Connection::Refused(words) => return Err(Stop::Told(words)),
             Connection::None | Connection::ByHand => return Err(Stop::NotConnected),
         }
-        if let Some(problem) = problems(plan.service, &plan.text).first() {
-            return Err(Stop::Told(problem.words()));
+        match problems(plan.service, &plan.text).first() {
+            Some(problem) => Err(Stop::Told(problem.words())),
+            None => Ok(video),
         }
-        let video = self.open(found).map_err(|_| Stop::NoVideo)?;
-        if video.fingerprint() != plan.fingerprint {
-            return Err(Stop::VideoChanged);
+    }
+
+    /// What there is to say against a plan that waits.
+    fn against(&self, plan: &Plan, found: Option<&Found>, row: &Row) -> Option<Stop> {
+        let now = self.0.clock.now();
+        if is_too_late(plan.at, now) {
+            return Some(Stop::TooLate);
         }
-        Ok(video)
+        // The page never promises a time that is over.
+        self.stop(plan, found, row).err().or_else(|| is_late(plan.at, now).then_some(Stop::Due))
     }
 
     /// The plan of a post as the page shows it.
@@ -150,22 +173,50 @@ impl App {
         row: &Row,
     ) -> Result<Option<api::Plan>, api::Error> {
         let Some(plan) = self.0.store.plan(clip, service)? else { return Ok(None) };
-        let why = match plan.state {
-            PlanState::Waiting => self.stop(&plan, found, row).err().map(|stop| stop.words()),
-            // Since then there was another press, or a person has said that it is not there.
-            _ if plan.attempt != Some(row.attempt) => return Ok(None),
-            PlanState::Begun if row.state == PostState::Draft => return Ok(None),
-            PlanState::Begun | PlanState::Missed => plan.why,
-        };
+        let is_waiting = plan.state == PlanState::Waiting;
+        // Since then there was another press, or a person has said that it is not there.
+        if !is_waiting
+            && (plan.attempt != Some(row.attempt)
+                || (plan.state, row.state) == (PlanState::Begun, PostState::Draft))
+        {
+            return Ok(None);
+        }
+        let stop = if is_waiting { self.against(&plan, found, row) } else { None };
+        let now = self.0.clock.now();
+        let local = |at| self.0.zone.to_datetime(at);
         let begun = plan.ended.filter(|_| plan.state == PlanState::Begun);
         Ok(Some(api::Plan {
             number: plan.number,
             at: local(plan.at),
             who: plan.who,
             state: plan.state,
-            why,
+            why: stop.as_ref().map(Stop::words).or(plan.why),
+            is_due: is_waiting && now >= plan.at,
+            good_for: if is_waiting && stop.is_none() { good_for(plan.at, now) } else { 0 },
+            stop,
             late: begun.filter(|begun| is_late(plan.at, *begun)).map(local),
         }))
+    }
+
+    /// A plan of another video or text than there is now is not moved: it would never go out.
+    async fn can_move(&self, clip: &str, service: Service, number: i64) -> Result<(), api::Error> {
+        let clip = clip.to_owned();
+        let look = move |app: &Self| {
+            let plan = app.0.store.plan(&clip, service)?;
+            // Of any other the store says what is true instead.
+            let is_it = |plan: &Plan| (plan.number, plan.state) == (number, PlanState::Waiting);
+            let Some(plan) = plan.filter(is_it) else { return Ok(()) };
+            let (found, proposal) = app.of_plan(&plan);
+            let row = app.0.store.post(Of { clip: &clip, service, proposal: &proposal })?;
+            match app.stop(&plan, found.as_ref(), &row) {
+                Err(stop) if stop.is_over() => {
+                    let words = format!("{} {}", stop.words(), stop.advice(false));
+                    Err(api::Error::Text(words))
+                }
+                _ => Ok(()),
+            }
+        };
+        self.reading(look).await
     }
 
     /// After a plan was made, moved or cancelled.
@@ -180,14 +231,24 @@ pub async fn make(
     State(app): State<App>,
     Extension(Who(who)): Extension<Who>,
     Path((slug, service)): Path<(String, String)>,
-    Json(api::MakePlan { seen, fingerprint, at }): Json<api::MakePlan>,
+    Json(api::MakePlan { seen, fingerprint, at, visibility }): Json<api::MakePlan>,
 ) -> Answer<api::Clip> {
     let (found, service, proposal) = app.find(&slug, &service)?;
     app.can_go_out(service, &seen)?;
     app.watched(found, &fingerprint).await?;
-    let at = moment(at, app.0.clock.now(), &here())?;
+    let now = app.0.services.visibility(service);
+    if now != visibility {
+        let words = Stop::Visibility { planned: visibility, now }.words();
+        return Err(api::Error::Text(format!("{words} Pozrite si to a naplánujte znova.")).into());
+    }
+    let at = moment(at, app.0.clock.now(), &app.0.zone)?;
     let of = Of { clip: &slug, service, proposal: &proposal };
-    app.0.store.make_plan(of, &who, &seen, &fingerprint, at)?;
+    app.0.store.make_plan(
+        of,
+        &who,
+        Seen { text: &seen, fingerprint: &fingerprint, visibility },
+        at,
+    )?;
     app.answer_plan(slug).await
 }
 
@@ -200,7 +261,8 @@ pub async fn shift(
     Json(api::MovePlan { plan, at }): Json<api::MovePlan>,
 ) -> Answer<api::Clip> {
     let service = Service::from_key(&service).ok_or(api::Error::NotFound)?;
-    let at = moment(at, app.0.clock.now(), &here())?;
+    let at = moment(at, app.0.clock.now(), &app.0.zone)?;
+    app.can_move(&slug, service, plan).await?;
     let of = Of { clip: &slug, service, proposal: &Text::default() };
     app.0.store.move_plan(of, &who, plan, at)?;
     app.answer_plan(slug).await

@@ -61,6 +61,8 @@ struct Inner {
     asks: Asks,
     board: Board,
     clock: Clock,
+    /// Where people look at the clock on the wall.
+    zone: TimeZone,
     /// Wakes the one that waits for the next plan.
     replanned: Notify,
     /// The slug of a clip that has changed.
@@ -112,7 +114,8 @@ impl IntoResponse for Refused {
 type Answer<T> = Result<Json<T>, Refused>;
 
 impl App {
-    #[must_use]
+    /// # Errors
+    /// Without our time zone: with another one a plan would go out at a wrong hour.
     pub fn new(
         door: Door,
         clips: Clips,
@@ -121,7 +124,7 @@ impl App {
         addresses: BTreeMap<Service, String>,
         address: Option<String>,
         look_after: Duration,
-    ) -> Self {
+    ) -> Result<Self, String> {
         let inner = Inner {
             door,
             clips,
@@ -135,10 +138,11 @@ impl App {
             asks: Asks::default(),
             board: Board::default(),
             clock: Clock::default(),
+            zone: zone("Europe/Bratislava")?,
             replanned: Notify::new(),
             changed: broadcast::Sender::new(64),
         };
-        Self(Arc::new(inner))
+        Ok(Self(Arc::new(inner)))
     }
 
     /// The clock by which plans go out.
@@ -390,7 +394,12 @@ impl App {
 
     /// Without the texts of `clip.json` only what is still open can be decided.
     fn open_posts(&self, clip: &str, found: Option<&Found>) -> Result<Vec<api::Post>, api::Error> {
-        let open = self.0.store.open_posts()?.into_iter().filter(|(open, _)| open == clip);
+        let open = self
+            .0
+            .store
+            .open_posts(self.0.clock.now())?
+            .into_iter()
+            .filter(|(open, _)| open == clip);
         let text = Text::default();
         open.map(|(_, service)| self.post(Of { clip, service, proposal: &text }, found)).collect()
     }
@@ -478,9 +487,8 @@ impl App {
     }
 }
 
-/// Where people look at the clock. The table of zones is a part of this program, so this one is there.
-fn here() -> TimeZone {
-    TimeZone::get("Europe/Bratislava").unwrap_or(TimeZone::UTC)
+fn zone(name: &str) -> Result<TimeZone, String> {
+    TimeZone::get(name).map_err(|error| format!("no time zone {name}: {error}"))
 }
 
 /// A browser says from which page a request comes. A page of somebody else has no business here,
@@ -529,7 +537,7 @@ async fn clips(State(app): State<App>, Extension(Who(who)): Extension<Who>) -> A
         })?;
         let mut clips: Vec<api::Clip> =
             all.iter().map(|found| app.shown(found)).collect::<Result<_, _>>()?;
-        let open = app.0.store.open_posts()?.into_iter().map(|(slug, _)| slug);
+        let open = app.0.store.open_posts(app.0.clock.now())?.into_iter().map(|(slug, _)| slug);
         for slug in open.chain(app.0.store.clips_with_notes()?) {
             if clips.iter().all(|clip| clip.slug != slug) {
                 clips.push(app.gone(&slug)?);
@@ -844,5 +852,14 @@ async fn tell(mut socket: WebSocket, mut changed: broadcast::Receiver<String>) {
         if socket.send(message).await.is_err() {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn there_is_no_other_zone_in_the_place_of_ours() {
+        assert!(super::zone("Europe/Bratislava").is_ok());
+        assert!(super::zone("Europe/Nowhere").is_err());
     }
 }

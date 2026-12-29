@@ -13,8 +13,9 @@ use cc_core::{Service, api};
 use cc_publish::{Grant, NoAnswer, Read, ReadVideo};
 use jiff::Timestamp;
 use jiff::civil::Date;
+use jiff::tz::TimeZone;
 
-use super::{Answer, App, here};
+use super::{Answer, App};
 use crate::store::{Count, Out};
 
 /// What is younger than this is shown as it is.
@@ -93,8 +94,8 @@ pub fn id_of(out: &Out) -> Option<&str> {
 }
 
 /// Our day at this moment.
-fn day_here(now: Timestamp) -> Date {
-    now.to_zoned_datetime(here()).date()
+fn day_here(now: Timestamp, zone: &TimeZone) -> Date {
+    now.to_zoned_datetime(zone.clone()).date()
 }
 
 fn seen(kept: Option<&Kept>) -> Seen {
@@ -198,7 +199,7 @@ impl App {
             }
         };
         tracing::info!(videos = ids.len(), "the numbers were read");
-        let (app, counts) = (self.clone(), counts(&out, &read, now));
+        let (app, counts) = (self.clone(), counts(&out, &read, now, &self.0.zone));
         let written = tokio::task::spawn_blocking(move || app.0.store.count(&counts)).await;
         if !matches!(written, Ok(Ok(()))) {
             tracing::error!("the numbers of this day are not written");
@@ -236,7 +237,9 @@ impl App {
         // Without a login nobody asks Google, so nothing is deleted either.
         let is_refused = matches!(self.0.services.reading.login(), Login::Refused(_));
         let deletion = self.0.store.deletion(YOUTUBE)?.filter(|_| is_refused);
-        let deletion = deletion.and_then(|at| Timestamp::from_second(at).ok()).map(day_here);
+        let deletion = deletion
+            .and_then(|at| Timestamp::from_second(at).ok())
+            .map(|at| day_here(at, &self.0.zone));
         let reading = &self.0.services.reading;
         let last = self.board();
         Ok(Json(Statistics {
@@ -289,8 +292,8 @@ impl App {
 }
 
 /// The lines for the database. Only of videos with numbers of their own.
-fn counts(out: &[Out], read: &Read, now: Timestamp) -> Vec<Count> {
-    let day = day_here(now).to_string();
+fn counts(out: &[Out], read: &Read, now: Timestamp, zone: &TimeZone) -> Vec<Count> {
+    let day = day_here(now, zone).to_string();
     let one = |out: &Out| {
         let video = id_of(out)?;
         let ReadVideo::Ours(counted, why) = read.videos.get(video)? else { return None };
@@ -322,7 +325,8 @@ mod tests {
 
     #[test]
     fn a_day_here_begins_at_our_midnight() {
-        let day = |at: &str| day_here(at.parse().unwrap()).to_string();
+        let zone = TimeZone::get("Europe/Bratislava").unwrap();
+        let day = |at: &str| day_here(at.parse().unwrap(), &zone).to_string();
         assert_eq!(day("2026-12-28T22:59:00Z"), "2026-12-28");
         assert_eq!(day("2026-12-28T23:00:00Z"), "2026-12-29");
         // In summer it is an hour more.

@@ -79,7 +79,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         config.addresses,
         config.address,
         config.look_after,
-    )
+    )?
     .with_clock(config.clock);
     app.begin()?;
     app.begin_plans();

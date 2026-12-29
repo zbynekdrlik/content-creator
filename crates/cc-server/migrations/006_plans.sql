@@ -12,6 +12,10 @@ CREATE TABLE plans (
     fingerprint TEXT NOT NULL,
     title       TEXT NOT NULL,
     text        TEXT NOT NULL,
+    -- Who will see the video, as the person was told.
+    visibility  TEXT NOT NULL CHECK (visibility IN ('public', 'unlisted', 'private')),
+    -- The last note of the clip when the plan was made. An open one that is newer stops the plan.
+    after_note  INTEGER NOT NULL,
     state       TEXT NOT NULL DEFAULT 'waiting'
                 CHECK (state IN ('waiting', 'begun', 'missed', 'cancelled')),
     -- Why nothing went out, for the person.
