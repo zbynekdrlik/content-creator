@@ -9,7 +9,7 @@ use axum::{Extension, Json};
 use cc_core::api::{self, Visibility};
 use cc_core::stats::Reader;
 use cc_core::talk::{Comments, Given, Replied, SendReply, Talk, sent_reply_problem};
-use cc_publish::ReadVideo;
+use cc_publish::{LONGEST_REPLY, ReadVideo};
 use jiff::Timestamp;
 
 use super::statistics::{YOUTUBE, id_of};
@@ -19,6 +19,8 @@ use crate::store::Reply;
 /// So long the page waits for the end of an answer. It goes on, and the page says that nobody knows.
 /// Cloudflare would end the connection after 100 seconds.
 const WAIT: Duration = Duration::from_secs(60);
+// So the end is known before that, and the page is told the truth.
+const _: () = assert!(LONGEST_REPLY.as_secs() + 5 <= WAIT.as_secs());
 
 /// Says at each comment that an answer of ours may be there or not. When an answer of ours is there
 /// since the press, it is out.

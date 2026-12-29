@@ -33,7 +33,7 @@ use cc_core::{Service, Text};
 use tokio::sync::Mutex;
 
 use accounts::Accounts;
-pub use comments::Commenting;
+pub use comments::{Commenting, LONGEST_REPLY};
 pub use google_login::GoogleLogin;
 use proof::{Before, NotOut};
 pub use proof::{Failure, Trouble, Why};

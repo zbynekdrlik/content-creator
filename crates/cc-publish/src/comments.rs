@@ -8,11 +8,13 @@
 //! <https://developers.google.com/youtube/v3/docs/comments/insert> and
 //! <https://developers.google.com/youtube/v3/docs/errors#comments_youtube.comments.insert>.
 
+use std::time::Duration;
+
 use cc_core::talk::{Comment, Comments, Given, Replied, Thread};
 use futures_util::{StreamExt as _, stream};
 use serde_json::{Value, json};
 
-use crate::http::{SHORT, send};
+use crate::http::send;
 use crate::secrets::Secrets;
 use crate::session::{Channel, NoAnswer, OwnLogin, Reasons, Session, number};
 
@@ -22,6 +24,14 @@ const AT_ONCE: &str = "100";
 const PAGES: usize = 5;
 /// So many comments are asked for their answers at the same time.
 const SIDE_BY_SIDE: usize = 4;
+
+/// So long everything may take together that comes before an answer is sent. After that it is not sent
+/// at all: whoever waits for it may have gone.
+const BEFORE: Duration = Duration::from_secs(25);
+/// So long the answer itself may take. After that nobody knows.
+const INSERT: Duration = Duration::from_secs(25);
+/// After this the end of an answer is known, whatever it is. Whoever waits has to wait longer.
+pub const LONGEST_REPLY: Duration = BEFORE.saturating_add(INSERT);
 
 /// Reads the comments and answers them.
 pub struct Commenting(pub(crate) OwnLogin);
@@ -233,13 +243,18 @@ impl Commenting {
     /// The second value is the id of the answer, for the audit.
     pub async fn reply(&self, video: &str, id: &str, text: &str) -> (Replied, Option<String>) {
         let secrets = Secrets::default();
-        let (session, channel) = match self.0.open(&secrets).await {
-            Ok(open) => open,
-            Err(why) => return (Replied::Refused(not_sent(why)), None),
+        let before = async {
+            let (session, channel) = self.0.open(&secrets).await.map_err(not_sent)?;
+            match session.problem(video, &channel, id).await {
+                Some(problem) => Err(problem),
+                None => Ok(session),
+            }
         };
-        if let Some(problem) = session.problem(video, &channel, id).await {
-            return (Replied::Refused(problem), None);
-        }
+        let before = tokio::time::timeout(BEFORE, before).await;
+        let session = match before.unwrap_or_else(|_| Err(not_sent(NoAnswer::Silent))) {
+            Ok(session) => session,
+            Err(why) => return (Replied::Refused(why), None),
+        };
         let request = session
             .tools
             .http
@@ -247,7 +262,7 @@ impl Commenting {
             .query(&[("part", "snippet")])
             .bearer_auth(&session.token)
             .json(&json!({ "snippet": { "parentId": id, "textOriginal": text } }));
-        match send(request, SHORT).await {
+        match send(request, INSERT).await {
             Ok(answer) if answer.is_good() => match answer.json()["id"].as_str() {
                 Some(id) => (Replied::Sent, Some(id.into())),
                 None => (Replied::Unknown, None),
