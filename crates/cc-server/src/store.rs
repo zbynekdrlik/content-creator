@@ -515,6 +515,55 @@ mod tests {
 
     use super::*;
 
+    /// Every row of a table with every value, as text.
+    fn rows(db: &Connection, table: &str) -> Vec<String> {
+        let mut all = db.prepare(&format!("SELECT * FROM {table} ORDER BY rowid")).unwrap();
+        let width = all.column_count();
+        let row = |row: &rusqlite::Row| {
+            let values = (0..width).map(|at| row.get::<_, rusqlite::types::Value>(at));
+            Ok(format!("{:?}", values.collect::<rusqlite::Result<Vec<_>>>()?))
+        };
+        all.query_map([], row).unwrap().collect::<rusqlite::Result<_>>().unwrap()
+    }
+
+    #[test]
+    fn migration_005_leaves_all_that_was_there_as_it_was() {
+        const TABLES: [&str; 3] = ["posts", "audit", "notes"];
+        let folder = tempfile::tempdir().unwrap();
+        let db = Connection::open(folder.path().join("content-creator.db")).unwrap();
+        for migration in &MIGRATIONS[..4] {
+            db.execute_batch(migration).unwrap();
+        }
+        db.pragma_update(None, "user_version", 4).unwrap();
+        db.execute_batch(
+            "INSERT INTO posts (clip, service, state, title, text, link, note, answer, place, since,
+                                by_hand, attempt, decided)
+             VALUES ('a', 'youtube', 'published', 'Názov', 'Popis', 'https://www.youtube.com/shorts/x',
+                     NULL, 'HTTP 200', NULL, NULL, 0, 2, NULL),
+                    ('a', 'tiktok', 'unknown', '', 'Popis', NULL, 'n', 'x', '10 http://y', 17, 1, 1, 18);
+             INSERT INTO audit (at, who, clip, service, what, title, text, answer, attempt)
+             VALUES ('2026-12-28T10:00:00Z', 'Jana', 'a', 'youtube', 'pressed', 'Názov', 'Popis', NULL, NULL),
+                    ('2026-12-28T10:01:00Z', 'server', 'a', 'youtube', 'published', 'Názov', 'Popis', 'x', 2);
+             INSERT INTO notes (key, clip, fingerprint, seconds, text, who, state, taken)
+             VALUES ('12345678', 'a', 'f', 3, 'Titulky', 'Jana', 'taken', '2026-12-28T10:02:00Z');",
+        )
+        .unwrap();
+        let before = TABLES.map(|table| rows(&db, table));
+        assert_eq!(before.each_ref().map(Vec::len), [2, 2, 1]);
+        drop(db);
+
+        let store = Store::open(folder.path()).unwrap();
+        let db = store.db();
+        assert_eq!(TABLES.map(|table| rows(&db, table)), before);
+        assert!(rows(&db, "counts").is_empty() && rows(&db, "replies").is_empty());
+        let version: u32 = db.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
+        assert_eq!(version, 5);
+        // The audit is still only added to.
+        assert!(db.execute("DELETE FROM audit", []).is_err());
+        drop(db);
+        assert_eq!(store.out(Service::Youtube).unwrap().len(), 1);
+    }
+
     fn text(text: &str) -> Text {
         Text { title: String::new(), text: text.into() }
     }
