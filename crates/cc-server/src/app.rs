@@ -141,6 +141,7 @@ impl App {
     /// When the database is broken.
     pub fn begin(&self) -> Result<(), String> {
         let open = self.0.store.recover().map_err(|error| format!("{error:?}"))?;
+        self.0.store.recover_replies().map_err(|error| format!("{error:?}"))?;
         let app = self.clone();
         tokio::spawn(async move {
             for service in Service::ALL {
@@ -263,6 +264,8 @@ impl App {
             .route("/api/clips/{slug}/statistics", get(statistics::of_clip))
             .route("/api/clips/{slug}/comments", get(talk::comments))
             .route("/api/clips/{slug}/comments/reply", post(talk::reply))
+            .route("/api/clips/{slug}/comments/reply/{key}", get(talk::came))
+            .route("/api/clips/{slug}/comments/looked", post(talk::looked))
             .route("/api/statistics", get(statistics::of_all))
             .route("/api/clips/{slug}/{service}", put(save))
             .route("/api/clips/{slug}/{service}/publish", post(press))

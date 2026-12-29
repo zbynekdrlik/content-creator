@@ -32,7 +32,13 @@ CREATE TABLE replies (
     state   TEXT NOT NULL DEFAULT 'sending'
             CHECK (state IN ('sending', 'sent', 'refused', 'unknown')),
     -- Why it was refused, for the person.
-    why     TEXT
+    why     TEXT,
+    -- What a person has found at the service when the end was unknown.
+    decided TEXT CHECK (decided IN ('there', 'not there'))
 ) STRICT;
+
+-- While one answer may be out, no other one goes to the same comment.
+CREATE UNIQUE INDEX one_open_reply ON replies (service, comment)
+WHERE state = 'sending' OR (state = 'unknown' AND decided IS NULL);
 
 CREATE INDEX replies_of_a_clip ON replies (clip, service);

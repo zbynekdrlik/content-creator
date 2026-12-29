@@ -1,6 +1,6 @@
 use cc_core::api::Purpose;
 use cc_core::stats::Statistics;
-use cc_core::talk::{Replied, SendReply, Talk};
+use cc_core::talk::{LookedReply, Replied, SendReply, Talk};
 use cc_core::{Service, Text, api};
 use futures_util::StreamExt as _;
 use futures_util::future::{Either, select};
@@ -97,6 +97,15 @@ pub async fn reply(slug: &str, reply: &SendReply) -> Answer<Replied> {
         Either::Left((answer, _)) => answer,
         Either::Right(_) => Err(SILENT.into()),
     }
+}
+
+/// What came of a press. This sends nothing.
+pub async fn reply_came(slug: &str, key: &str) -> Answer<Replied> {
+    read(Request::get(&format!("/api/clips/{slug}/comments/reply/{key}")).send().await).await
+}
+
+pub async fn looked_reply(slug: &str, looked: &LookedReply) -> Answer<()> {
+    give(Request::post(&format!("/api/clips/{slug}/comments/looked")), looked).await
 }
 
 /// The address where the person lets us use an account at Google.

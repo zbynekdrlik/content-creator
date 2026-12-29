@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use cc_core::{Refusal, Service, State, Text, api};
 use cc_publish::{Done, Failure};
 pub use counts::{Count, Out};
-pub use replies::Reply;
+pub use replies::{Begun, Reply};
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 
 /// Each runs once, in this order. A new one goes to the end; none of these is ever changed.

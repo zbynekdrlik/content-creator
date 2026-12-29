@@ -54,8 +54,20 @@ pub struct Thread {
     pub is_more: bool,
     /// The service lets us answer.
     pub can_reply: bool,
-    /// When an answer of ours was sent of which nobody knows whether it is out, in UTC.
-    pub unclear: Option<String>,
+    /// An answer of ours that may be out. No other one goes until its end is known, or a person has
+    /// looked and decided.
+    pub open: Option<Open>,
+}
+
+/// An answer whose end is not known.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Open {
+    /// Of its press; see [`SendReply`].
+    pub key: String,
+    /// When it was pressed, in UTC.
+    pub when: String,
+    /// It is still on its way, so there is nothing to look for yet.
+    pub is_sending: bool,
 }
 
 /// The words of a stranger: they are shown as text and never as anything else.
@@ -117,10 +129,20 @@ pub struct SendReply {
     pub text: String,
 }
 
-/// What came of an answer.
+/// `POST /api/clips/{slug}/comments/looked`: a person has looked whether an answer is there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LookedReply {
+    /// Of the press.
+    pub key: String,
+    pub is_there: bool,
+}
+
+/// What came of an answer. Also `GET /api/clips/{slug}/comments/reply/{key}`, which only asks.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "is", content = "why", rename_all = "lowercase")]
 pub enum Replied {
+    /// It is still on its way.
+    Sending,
     Sent,
     /// Surely not out, with the reason for the person.
     Refused(String),
@@ -130,6 +152,12 @@ pub enum Replied {
 
 /// What a person has to know then.
 pub const UNKNOWN: &str = "Nevieme, či odpoveď vyšla. Pozrite sa na YouTube pod tento komentár. Sami ju znova neposielame.";
+
+/// While an answer is on its way.
+pub const SENDING: &str = "Odpoveď sa ešte odosiela. Počkajte chvíľu.";
+
+/// When another answer to the same comment is open.
+pub const LOOK_FIRST: &str = "Na tento komentár sme už odpoveď poslali a nevieme, či vyšla. Najprv sa pozrite na YouTube a potvrďte, čo ste tam našli.";
 
 /// Why an answer cannot be sent as it is, for the person.
 #[must_use]

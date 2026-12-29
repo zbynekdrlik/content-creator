@@ -1,4 +1,4 @@
-use cc_core::talk::Replied;
+use cc_core::talk::{Open, Replied, SENDING};
 use cc_core::{Service, api};
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 
@@ -16,8 +16,32 @@ pub struct Reply {
     pub who: String,
 }
 
-/// The clip, the comment, the state and the reason of a press that has come before.
-type Before = (String, String, String, Option<String>);
+/// What to do with a press.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Begun {
+    /// Whoever gets this has to send the answer, and nobody else gets it.
+    Go,
+    /// The same press has come before, and this came of it.
+    Before(Replied),
+    /// Another answer to this comment may be out.
+    Other { is_sending: bool },
+}
+
+/// What came of a press. Nothing when there was none with this key.
+fn came(db: &Connection, clip: &str, key: &str) -> rusqlite::Result<Option<Replied>> {
+    let row = db.query_row(
+        "SELECT state, why FROM replies WHERE clip = ? AND key = ?",
+        [clip, key],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+    );
+    let came = |(state, why): (String, Option<String>)| match &*state {
+        "sending" => Replied::Sending,
+        "sent" => Replied::Sent,
+        "refused" => Replied::Refused(why.unwrap_or_default()),
+        _ => Replied::Unknown,
+    };
+    Ok(row.optional()?.map(came))
+}
 
 /// Who answered which comment, and what came of it. Never what they wrote.
 fn audit(db: &Connection, reply: &Reply, what: &str, id: Option<&str>) -> rusqlite::Result<()> {
@@ -36,46 +60,53 @@ fn audit(db: &Connection, reply: &Reply, what: &str, id: Option<&str>) -> rusqli
 }
 
 impl Store {
-    /// Whoever gets nothing here has to send the answer, and nobody else gets that. The same press
-    /// that has come before gets what came of it.
+    /// Decides in one step whether this press sends its answer.
     ///
     /// # Errors
     /// When the database is broken, or the key belongs to another answer.
-    pub fn begin_reply(&self, reply: &Reply) -> Result<Option<Replied>, api::Error> {
+    pub fn begin_reply(&self, reply: &Reply) -> Result<Begun, api::Error> {
         let Reply { key, clip, service, comment, who } = reply;
-        let begin = || -> rusqlite::Result<Option<Before>> {
+        let begin = || -> rusqlite::Result<Option<Begun>> {
             let mut db = self.db();
             let step = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let added = step.execute(
-                "INSERT INTO replies (key, clip, service, comment, who) VALUES (?, ?, ?, ?, ?)
-                 ON CONFLICT (key) DO NOTHING",
+            let before = step.query_row(
+                "SELECT clip = ? AND comment = ? FROM replies WHERE key = ?",
+                [clip, comment, key],
+                |row| row.get::<_, bool>(0),
+            );
+            match before.optional()? {
+                Some(true) => return Ok(came(&step, clip, key)?.map(Begun::Before)),
+                Some(false) => return Ok(None),
+                None => {}
+            }
+            // As the index `one_open_reply`, which would refuse the row.
+            let open = step.query_row(
+                "SELECT state = 'sending' FROM replies WHERE service = ? AND comment = ?
+                 AND (state = 'sending' OR (state = 'unknown' AND decided IS NULL))",
+                [service.key(), comment],
+                |row| row.get(0),
+            );
+            if let Some(is_sending) = open.optional()? {
+                return Ok(Some(Begun::Other { is_sending }));
+            }
+            step.execute(
+                "INSERT INTO replies (key, clip, service, comment, who) VALUES (?, ?, ?, ?, ?)",
                 params![key, clip, service.key(), comment, who],
             )?;
-            if added == 1 {
-                audit(&step, reply, "reply: pressed", None)?;
-                step.commit()?;
-                return Ok(None);
-            }
-            step.query_row(
-                "SELECT clip, comment, state, why FROM replies WHERE key = ?",
-                [key],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )
-            .optional()
+            audit(&step, reply, "reply: pressed", None)?;
+            step.commit()?;
+            Ok(Some(Begun::Go))
         };
-        match begin().map_err(|e| broken(&e))? {
-            None => Ok(None),
-            Some((of, to, ..)) if (&of, &to) != (clip, comment) => {
-                tracing::error!(who, clip, "two different answers with the same key");
-                Err(api::Error::Server)
-            }
-            Some((_, _, state, why)) => Ok(Some(match &*state {
-                "sent" => Replied::Sent,
-                "refused" => Replied::Refused(why.unwrap_or_default()),
-                // The first press is still waiting, or nobody knows.
-                _ => Replied::Unknown,
-            })),
-        }
+        begin().map_err(|e| broken(&e))?.ok_or_else(|| {
+            tracing::error!(who, clip, "two different answers with the same key");
+            api::Error::Server
+        })
+    }
+
+    /// # Errors
+    /// When the database is broken.
+    pub fn reply(&self, clip: &str, key: &str) -> Result<Option<Replied>, api::Error> {
+        came(&self.db(), clip, key).map_err(|e| broken(&e))
     }
 
     /// What came of it. `id` is the one that the service has given to the answer.
@@ -91,7 +122,8 @@ impl Store {
         let (state, what, why) = match came {
             Replied::Sent => ("sent", "reply: sent", None),
             Replied::Refused(why) => ("refused", "reply: refused", Some(why)),
-            Replied::Unknown => ("unknown", "reply: unknown", None),
+            // An end is never "sending". If it were, nobody would know.
+            Replied::Unknown | Replied::Sending => ("unknown", "reply: unknown", None),
         };
         let end = || -> rusqlite::Result<()> {
             let mut db = self.db();
@@ -106,31 +138,99 @@ impl Store {
         end().map_err(|e| broken(&e))
     }
 
-    /// The comments of a clip that were answered in the last day and nobody knows whether it is out,
-    /// with the time of the press in UTC.
+    /// A person has looked whether an answer is there. The first word counts.
+    ///
+    /// # Errors
+    /// When it is still on its way, its end is known, or somebody has said the opposite.
+    pub fn decide_reply(
+        &self,
+        clip: &str,
+        key: &str,
+        who: &str,
+        is_there: bool,
+    ) -> Result<(), api::Error> {
+        let decided = if is_there { "there" } else { "not there" };
+        let decide = || -> rusqlite::Result<Result<(), api::Error>> {
+            let mut db = self.db();
+            let step = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let row = step.query_row(
+                "SELECT state, decided, comment, service FROM replies WHERE clip = ? AND key = ?",
+                [clip, key],
+                |row| {
+                    let before: Option<String> = row.get(1)?;
+                    let (state, comment): (String, String) = (row.get(0)?, row.get(2)?);
+                    Ok((state, before, comment, row.get::<_, String>(3)?))
+                },
+            );
+            let Some((state, before, comment, service)) = row.optional()? else {
+                return Ok(Err(api::Error::NotFound));
+            };
+            if state == "sending" {
+                return Ok(Err(api::Error::Text(SENDING.into())));
+            }
+            if before.as_deref() == Some(decided) {
+                return Ok(Ok(()));
+            }
+            let service = Service::from_key(&service).filter(|_| state == "unknown");
+            let (None, Some(service)) = (before, service) else {
+                let words = "Medzitým sa to zmenilo. Načítajte stránku znova.";
+                return Ok(Err(api::Error::Text(words.into())));
+            };
+            step.execute("UPDATE replies SET decided = ? WHERE key = ?", [decided, key])?;
+            let (key, clip, who) = (key.into(), clip.into(), who.into());
+            let reply = Reply { key, clip, service, comment, who };
+            audit(&step, &reply, &format!("reply: is {decided}"), None)?;
+            step.commit()?;
+            Ok(Ok(()))
+        };
+        decide().map_err(|e| broken(&e))?
+    }
+
+    /// The answers of a clip whose end is not known, each with its comment. They stay until a person
+    /// has decided.
     ///
     /// # Errors
     /// When the database is broken.
-    pub fn unclear_replies(
+    pub fn open_replies(
         &self,
         clip: &str,
         service: Service,
-    ) -> Result<Vec<(String, String)>, api::Error> {
-        let read = || -> rusqlite::Result<Vec<(String, String)>> {
+    ) -> Result<Vec<(String, Open)>, api::Error> {
+        let read = || -> rusqlite::Result<Vec<(String, Open)>> {
             let db = self.db();
-            // One that is just on its way is not unclear yet. After a restart nobody waits for it.
             let mut all = db.prepare_cached(
-                "SELECT comment, max(at) FROM replies
-                 WHERE clip = ? AND service = ? AND at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 day')
-                   AND (state = 'unknown' OR state = 'sending'
-                        AND at < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-5 minutes'))
-                 GROUP BY comment",
+                "SELECT comment, key, at, state = 'sending' FROM replies
+                 WHERE clip = ? AND service = ?
+                   AND (state = 'sending' OR (state = 'unknown' AND decided IS NULL))",
             )?;
-            let all =
-                all.query_map(params![clip, service.key()], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            let all = all.query_map(params![clip, service.key()], |row| {
+                let open = Open { key: row.get(1)?, when: row.get(2)?, is_sending: row.get(3)? };
+                Ok((row.get(0)?, open))
+            })?;
             all.collect()
         };
         read().map_err(|e| broken(&e))
+    }
+
+    /// At the start of the server: of what was on its way when the last one ended nobody knows the
+    /// end. This one alone holds the data, so nobody is still sending.
+    ///
+    /// # Errors
+    /// When the database is broken.
+    pub fn recover_replies(&self) -> Result<(), api::Error> {
+        let recover = || -> rusqlite::Result<()> {
+            let mut db = self.db();
+            let step = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            step.execute(
+                "INSERT INTO audit (who, clip, service, what, title, text, answer)
+                 SELECT 'server', clip, service, 'reply: unknown', '', '', 'to ' || comment
+                 FROM replies WHERE state = 'sending'",
+                [],
+            )?;
+            step.execute("UPDATE replies SET state = 'unknown' WHERE state = 'sending'", [])?;
+            step.commit()
+        };
+        recover().map_err(|e| broken(&e))
     }
 }
 
@@ -158,16 +258,15 @@ mod tests {
             ("press-three", Replied::Unknown),
         ] {
             let one = reply(key);
-            assert_eq!(store.begin_reply(&one).unwrap(), None);
+            assert_eq!(store.begin_reply(&one).unwrap(), Begun::Go);
             // It comes again while the first one is on its way.
-            assert_eq!(store.begin_reply(&one).unwrap(), Some(Replied::Unknown));
+            assert_eq!(store.begin_reply(&one).unwrap(), Begun::Before(Replied::Sending));
             store.end_reply(&one, &came, Some("Ug.new")).unwrap();
-            assert_eq!(store.begin_reply(&one).unwrap(), Some(came));
+            assert_eq!(store.begin_reply(&one).unwrap(), Begun::Before(came));
         }
         // The key of one answer does not serve for another.
         let other = Reply { comment: "Ux".into(), ..reply("press-one") };
         assert!(store.begin_reply(&other).is_err());
-        assert_eq!(store.unclear_replies("klip", Service::Youtube).unwrap().len(), 1);
 
         let lines = store.audit("klip", Service::Youtube).unwrap();
         assert_eq!(lines.len(), 6);
@@ -176,15 +275,28 @@ mod tests {
     }
 
     #[test]
-    fn a_press_that_the_server_did_not_outlive_is_not_sent_again() {
+    fn the_database_itself_holds_one_open_answer_to_a_comment() {
         let folder = tempfile::tempdir().unwrap();
         let store = Store::open(folder.path()).unwrap();
         store.begin_reply(&reply("press-one")).unwrap();
-        drop(store);
-        let store = Store::open(folder.path()).unwrap();
-        assert_eq!(store.begin_reply(&reply("press-one")).unwrap(), Some(Replied::Unknown));
-        let old = "UPDATE replies SET at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 hour')";
-        store.db().execute(old, []).unwrap();
-        assert_eq!(store.unclear_replies("klip", Service::Youtube).unwrap().len(), 1);
+        let add = |key: &str| {
+            let sql = "INSERT INTO replies (key, clip, service, comment, who)
+                       VALUES (?, 'klip', 'youtube', 'Ug', 'Jana')";
+            store.db().execute(sql, [key])
+        };
+        assert!(add("press-two").is_err());
+        assert_eq!(
+            store.begin_reply(&reply("press-two")).unwrap(),
+            Begun::Other { is_sending: true }
+        );
+        store.recover_replies().unwrap();
+        assert!(add("press-two").is_err());
+        assert_eq!(
+            store.begin_reply(&reply("press-two")).unwrap(),
+            Begun::Other { is_sending: false }
+        );
+        store.decide_reply("klip", "press-one", "Jana", false).unwrap();
+        assert_eq!(store.begin_reply(&reply("press-two")).unwrap(), Begun::Go);
+        assert_eq!(store.decide_reply("x", "press-one", "Jana", false), Err(api::Error::NotFound));
     }
 }

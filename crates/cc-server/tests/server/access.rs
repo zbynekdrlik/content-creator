@@ -107,7 +107,7 @@ async fn without_a_token_there_is_only_the_version() {
         assert_eq!(ask(&rig, path, None).await.0, StatusCode::FORBIDDEN, "{path}");
     }
     assert_eq!(ask(&rig, "/api/status", None).await.0, StatusCode::OK);
-    for what in ["tiktok/publish", "notes", "comments/reply"] {
+    for what in ["tiktok/publish", "notes", "comments/reply", "comments/looked"] {
         let press = format!("{}/api/clips/{CLIP}/{what}", rig.base);
         let answer = rig.http.post(press).json(&json!({})).send().await.unwrap();
         assert_eq!(answer.status(), StatusCode::FORBIDDEN, "{what}");

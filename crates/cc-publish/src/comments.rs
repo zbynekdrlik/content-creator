@@ -78,7 +78,7 @@ fn thread(video: &str, channel: &Channel, told: &Value) -> Option<Thread> {
         is_more: i64::try_from(replies.len()).is_ok_and(|given| given < all),
         replies,
         can_reply: about["canReply"].as_bool().unwrap_or(true),
-        unclear: None,
+        open: None,
     })
 }
 

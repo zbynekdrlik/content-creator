@@ -99,11 +99,6 @@ pub const COMMENTS_COULD: &str = "Pozor: toto povolenie by podľa pravidiel Goog
 /// Our own server has not said what came of an answer to a comment.
 pub const REPLY_SILENT: &str = "Server neodpovedal, preto nevieme, či odpoveď odišla. Môžete znova stlačiť „Odpovedať“: tá istá odpoveď nevyjde dvakrát.";
 
-/// Of an answer that was sent at `when`.
-pub fn unclear_reply(when: &str) -> String {
-    format!("Odpoveď odoslaná {when}: nevieme, či vyšla. Pozrite sa na YouTube.")
-}
-
 /// Why a clip that is out has no numbers. `channel` is the one of the login.
 pub fn seen(seen: &Seen, channel: Option<&str>, is_reading: bool) -> Option<String> {
     Some(match seen {

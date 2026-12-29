@@ -77,7 +77,7 @@ async fn the_same_press_that_arrives_twice_sends_one_answer() {
     let (one, two) = tokio::join!(reply(&rig, "press-one"), reply(&rig, "press-one"));
     let mut came = [one, two];
     came.sort_by_key(|came| *came != Replied::Sent);
-    assert_eq!(came, [Replied::Sent, Replied::Unknown]);
+    assert_eq!(came, [Replied::Sent, Replied::Sending]);
     rig.fake.behave("youtube-comments", Mode::Good);
     assert_eq!(reply(&rig, "press-one").await, Replied::Sent);
     assert_eq!(rig.fake.replies().len(), 1);
@@ -98,7 +98,7 @@ async fn an_unknown_result_is_told_and_nothing_is_sent_again() {
     // One of ours is seen there, and it may be another one. Only a person can say which it is.
     rig.fake.behave("youtube-comments", Mode::Good);
     let first = given(&rig).await.list.remove(0);
-    assert!(first.replies[0].is_ours && first.unclear.is_some());
+    assert!(first.replies[0].is_ours && first.open.is_some());
 }
 
 #[tokio::test]
@@ -109,7 +109,7 @@ async fn an_answer_that_nobody_has_seen_is_shown_as_unclear() {
     assert_eq!(reply(&rig, "press-one").await, Replied::Unknown);
     rig.fake.behave("youtube-comments", Mode::Good);
     let given = given(&rig).await;
-    assert!(given.list[0].unclear.is_some() && given.list[1].unclear.is_none());
+    assert!(given.list[0].open.is_some() && given.list[1].open.is_none());
 }
 
 const CHANNELS: &str = "GET /youtube-data/youtube/v3/channels";

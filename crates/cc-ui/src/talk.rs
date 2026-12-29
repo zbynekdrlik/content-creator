@@ -7,14 +7,19 @@ use std::sync::{Arc, Mutex, PoisonError};
 use cc_core::api::Purpose;
 use cc_core::stats::{Login, Reader};
 use cc_core::talk::{
-    Comment, Comments, Given, Replied, SendReply, Talk, Thread, UNKNOWN, reply_problem,
+    Comment, Comments, Given, LookedReply, Open, Replied, SENDING, SendReply, Talk, Thread,
+    UNKNOWN, reply_problem,
 };
+use gloo_timers::future::TimeoutFuture;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::connect::ConnectKey;
 use crate::notes::new_key;
 use crate::{server, words};
+
+/// So long before it is asked again what came of an answer that is on its way.
+const AGAIN: u32 = 2_000;
 
 /// An answer in the hands of a person.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -34,15 +39,27 @@ enum Came {
     Refused(String),
     /// YouTube was asked and has not said.
     Unknown,
+    /// It is still on its way.
+    Sending,
     /// Our own server has not answered.
     Silent,
 }
 
 impl Draft {
+    /// The press whose end is not known here.
+    fn open(&self) -> Option<Open> {
+        let is_sending = match self.came {
+            Some(Came::Unknown) => false,
+            Some(Came::Sending) => true,
+            _ => return None,
+        };
+        Some(Open { key: self.key.clone()?, when: String::new(), is_sending })
+    }
+
     /// What goes out with a press. Nothing when one is on its way or its end is not known: then a
     /// person has to look first.
     fn press(&mut self, comment: &str, new_key: impl FnOnce() -> String) -> Option<SendReply> {
-        let is_stopped = self.is_busy || self.came == Some(Came::Unknown);
+        let is_stopped = self.is_busy || self.open().is_some();
         if is_stopped || reply_problem(&self.text).is_some() {
             return None;
         }
@@ -57,6 +74,7 @@ impl Draft {
         match answer {
             Ok(Replied::Sent) => *self = Self { came: Some(Came::Sent), ..Self::default() },
             Ok(Replied::Refused(why)) => (self.key, self.came) = (None, Some(Came::Refused(why))),
+            Ok(Replied::Sending) => self.came = Some(Came::Sending),
             Ok(Replied::Unknown) => self.came = Some(Came::Unknown),
             Err(why) if why == server::SILENT => self.came = Some(Came::Silent),
             // The server has said that it did not even begin.
@@ -64,9 +82,16 @@ impl Draft {
         }
     }
 
-    /// The person has looked, and it is not there.
-    fn again(&mut self) {
-        (self.key, self.came) = (None, None);
+    /// The person has looked for the answer of the press `key`. The text of one that is not there may
+    /// go once more, and what is written here as another answer stays in any case.
+    fn decided(&mut self, key: &str, is_there: bool) {
+        if self.key.as_deref() != Some(key) {
+            self.came = None;
+        } else if is_there {
+            *self = Self::default();
+        } else {
+            (self.key, self.came) = (None, None);
+        }
     }
 }
 
@@ -213,10 +238,37 @@ fn One(
     let first = Memo::new(move |_| thread.with(|thread| thread.first.clone()));
     let replies = Memo::new(move |_| thread.with(|thread| thread.replies.clone()));
     let is_more = move || thread.with(|thread| thread.is_more);
-    let unclear = Memo::new(move |_| thread.with(|thread| thread.unclear.clone()));
     let can_reply = Memo::new(move |_| thread.with(|thread| thread.can_reply));
     let id = StoredValue::new(first.with_untracked(|first| first.id.clone()));
     let draft = RwSignal::from(expect_context::<Drafts>().of(&id.get_value()));
+    // What was heard here last is the newest. During a press only its key says how it stands.
+    let open = Memo::new(move |_| {
+        let (here, is_busy) = draft.with(|draft| (draft.open(), draft.is_busy));
+        here.or_else(|| thread.with(|thread| thread.open.clone())).filter(|_| !is_busy)
+    });
+    let sending = Memo::new(move |_| open.get().filter(|open| open.is_sending).map(|o| o.key));
+    Effect::new(move |_| {
+        let Some(key) = sending.get() else { return };
+        let slug = crate::slug_in_address().unwrap_or_default();
+        spawn_local(async move {
+            loop {
+                TimeoutFuture::new(AGAIN).await;
+                if sending.try_get_untracked().flatten().as_ref() != Some(&key) {
+                    return;
+                }
+                let came = server::reply_came(&slug, &key).await;
+                if came.is_err() || came == Ok(Replied::Sending) {
+                    continue;
+                }
+                draft.try_update(|draft| {
+                    if draft.key.as_ref() == Some(&key) {
+                        draft.end(came);
+                    }
+                });
+                load();
+            }
+        });
+    });
     view! {
         {move || view! { <Said comment=first.get() /> }}
         <Show when=move || !replies.with(Vec::is_empty)>
@@ -230,18 +282,11 @@ fn One(
         <Show when=is_more>
             <p class="quiet">"Ďalšie odpovede sú na YouTube."</p>
         </Show>
-        {move || {
-            // While the person has the field with the same words before them, once is enough.
-            let is_told = draft.with(|draft| draft.came == Some(Came::Unknown));
-            unclear.get().filter(|_| !is_told).map(|when| {
-                view! { <p class="problem">{words::unclear_reply(&words::when_of(&when))}</p> }
-            })
-        }}
         <Show
-            when=move || can_reply.get()
+            when=move || can_reply.get() || open.with(Option::is_some)
             fallback=|| view! { <p class="quiet">"Na tento komentár YouTube odpovedať nedovolí."</p> }
         >
-            <Answer id draft channel load />
+            <Answer id draft open channel load />
         </Show>
     }
 }
@@ -250,6 +295,8 @@ fn One(
 fn Answer(
     id: StoredValue<String>,
     draft: RwSignal<Draft>,
+    /// An answer to this comment whose end is not known. As long as it is here no other one goes.
+    open: Memo<Option<Open>>,
     channel: Memo<Option<String>>,
     load: impl Fn() + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
@@ -257,7 +304,7 @@ fn Answer(
     let is = move |what: fn(&Draft) -> bool| Memo::new(move |_| draft.with(what));
     let is_open = is(|draft| draft.is_open);
     let is_busy = is(|draft| draft.is_busy);
-    let is_unknown = is(|draft| draft.came == Some(Came::Unknown));
+    let is_free = Memo::new(move |_| open.with(Option::is_none));
     // Its end is not known, so the words that went out stay before the person.
     let is_fixed = is(|draft| draft.key.is_some());
     let problem = Memo::new(move |_| draft.with(|draft| reply_problem(&draft.text)));
@@ -277,16 +324,17 @@ fn Answer(
         });
     });
     let came = move || {
-        draft.with(|draft| draft.came.clone()).map(|came| {
+        draft.with(|draft| draft.came.clone()).and_then(|came| {
             let (class, words) = match came {
+                // Said with the answer that is open.
+                Came::Unknown | Came::Sending => return None,
                 Came::Sent => {
                     ("good", "Odpoveď je na YouTube. Tu sa môže objaviť o chvíľu.".into())
                 }
                 Came::Refused(why) => ("problem", why),
-                Came::Unknown => ("problem", UNKNOWN.into()),
                 Came::Silent => ("problem", words::REPLY_SILENT.into()),
             };
-            view! { <p class=class role="alert">{words}</p> }
+            Some(view! { <p class=class role="alert">{words}</p> })
         })
     };
     let name = move || {
@@ -296,15 +344,17 @@ fn Answer(
     view! {
         <Show when=move || !is_open.get()>
             {came}
-            <button
-                type="button"
-                class="ws-key"
-                on:click=move |_| {
-                    draft.update(|draft| (draft.is_open, draft.came) = (true, None));
-                }
-            >
-                "Napísať odpoveď"
-            </button>
+            <Show when=move || is_free.get()>
+                <button
+                    type="button"
+                    class="ws-key"
+                    on:click=move |_| {
+                        draft.update(|draft| (draft.is_open, draft.came) = (true, None));
+                    }
+                >
+                    "Napísať odpoveď"
+                </button>
+            </Show>
         </Show>
         <Show when=move || is_open.get()>
             <label for=field.clone()>"Vaša odpoveď"</label>
@@ -313,7 +363,7 @@ fn Answer(
                 rows="3"
                 prop:value=move || draft.with(|draft| draft.text.clone())
                 on:input:target=move |event| draft.update(|draft| draft.text = event.target().value())
-                readonly=move || is_fixed.get()
+                readonly=move || is_fixed.get() || !is_free.get()
             ></textarea>
             {move || {
                 let is_empty = draft.with(|draft| draft.text.trim().is_empty());
@@ -322,9 +372,7 @@ fn Answer(
             }}
             <p class="quiet">{name}</p>
             {came}
-            <Show
-                when=move || is_unknown.get()
-                fallback=move || view! {
+            <Show when=move || is_free.get()>
                     <div class="keys">
                         <button
                             type="button"
@@ -343,27 +391,67 @@ fn Answer(
                             {move || if is_busy.get() { "Odosiela sa…" } else { "Odpovedať" }}
                         </button>
                     </div>
+            </Show>
+        </Show>
+        <OpenAnswer draft open load />
+    }
+}
+
+/// An answer that may be out: on its way, or a person has to look and to decide.
+#[component]
+fn OpenAnswer(
+    draft: RwSignal<Draft>,
+    open: Memo<Option<Open>>,
+    load: impl Fn() + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    let is_busy = RwSignal::new(false);
+    let trouble = RwSignal::new(None::<String>);
+    let decide = move |is_there: bool| {
+        let Some(Open { key, .. }) = open.get_untracked() else { return };
+        if is_busy.try_update(|busy| std::mem::replace(busy, true)).unwrap_or(true) {
+            return;
+        }
+        trouble.set(None);
+        let slug = crate::slug_in_address().unwrap_or_default();
+        spawn_local(async move {
+            let looked = LookedReply { key, is_there };
+            match server::looked_reply(&slug, &looked).await {
+                Ok(()) => {
+                    draft.try_update(|draft| draft.decided(&looked.key, is_there));
+                }
+                Err(why) => {
+                    trouble.try_set(Some(why));
+                }
+            }
+            is_busy.try_set(false);
+            load();
+        });
+    };
+    let when = move || {
+        let when = open.get()?.when;
+        let when = (!when.is_empty()).then(|| words::when_of(&when))?;
+        Some(view! { <p class="quiet">{format!("Odoslané {when}.")}</p> })
+    };
+    let is_sending = move || open.with(|open| open.as_ref().is_some_and(|open| open.is_sending));
+    view! {
+        <Show when=move || open.with(Option::is_some)>
+            <Show
+                when=is_sending
+                fallback=move || view! {
+                    <p class="problem" role="alert">{UNKNOWN}</p>
+                    {when}
+                    <div class="keys">
+                        <button type="button" class="ws-key" disabled=is_busy on:click=move |_| decide(true)>
+                            "Je tam"
+                        </button>
+                        <button type="button" class="ws-key" disabled=is_busy on:click=move |_| decide(false)>
+                            "Nie je tam"
+                        </button>
+                    </div>
+                    {move || trouble.get().map(|words| view! { <p class="problem">{words}</p> })}
                 }
             >
-                <div class="keys">
-                    <button
-                        type="button"
-                        class="ws-key"
-                        on:click=move |_| {
-                            draft.set(Draft::default());
-                            load();
-                        }
-                    >
-                        "Je tam"
-                    </button>
-                    <button
-                        type="button"
-                        class="ws-key"
-                        on:click=move |_| draft.update(Draft::again)
-                    >
-                        "Nie je tam"
-                    </button>
-                </div>
+                <p role="status">{SENDING}</p>
             </Show>
         </Show>
     }
@@ -392,8 +480,17 @@ mod tests {
         one.press("Ug", || "one".into());
         one.end(Ok(Replied::Unknown));
         assert_eq!(one.press("Ug", || "two".into()), None);
-        one.again();
+        one.decided("one", false);
         assert_eq!(one.press("Ug", || "two".into()).unwrap().key, "two");
+        one.end(Ok(Replied::Sending));
+        assert_eq!(one.press("Ug", || "three".into()), None);
+        assert!(one.open().unwrap().is_sending);
+        // About the answer of somebody else.
+        let mut other = Draft { key: None, ..one.clone() };
+        other.decided("two", true);
+        assert_eq!(&*other.text, "a");
+        one.decided("two", true);
+        assert_eq!(one, Draft::default());
     }
 
     #[test]
