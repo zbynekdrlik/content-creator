@@ -207,7 +207,7 @@ test('while a plan waits, a press and a new text are refused by the server too',
   await plan(card, inHours(3));
   const at = `/api/clips/${clip.slug}/youtube`;
   const refused = [409, { why: 'state', what: 'planned' }];
-  const press = await page.request.post(`${at}/publish`, { data: { seen, fingerprint } });
+  const press = await page.request.post(`${at}/publish`, { data: { seen, fingerprint, seen_note: 0 } });
   expect([press.status(), await press.json()]).toEqual(refused);
   const save = await page.request.put(at, { data: { seen, text: { ...seen, text: 'x' } } });
   expect([save.status(), await save.json()]).toEqual(refused);
@@ -318,4 +318,73 @@ test('a plan says when the video will be private', async ({ page, clip }) => {
   } finally {
     removeLogins();
   }
+});
+
+/** The page hears of no change, as one whose connection has broken without a word. */
+async function openOld(clip: Clip) {
+  await clip.page.routeWebSocket('**/api/changes', () => {});
+  return (await clip.open()).card('youtube');
+}
+
+/** Another person writes at another computer. */
+async function otherNote(clip: Clip, text: string) {
+  const data = { key: `other-${text.length}-${Date.now()}`, text, seconds: null, fingerprint: null };
+  expect((await clip.page.request.post(`/api/clips/${clip.slug}/notes`, { data })).ok()).toBe(true);
+}
+
+const UNSEEN = 'Medzitým pribudla pripomienka. Prečítajte si ju a rozhodnite sa znova.';
+
+test('a page left open does not publish over a note that it has not shown', async ({ clip, allow }) => {
+  const card = await openOld(clip);
+  await expect(card.getByRole('button', { name: 'Zverejniť' })).toBeEnabled();
+  await otherNote(clip, 'Toto ešte nezverejňujte');
+  allow(/status of 409/);
+  await card.getByRole('button', { name: 'Zverejniť' }).click();
+  await expect(card.getByText(UNSEEN)).toBeVisible();
+  await expect(clip.notes.getByText('Toto ešte nezverejňujte')).toBeVisible();
+  expect(await clip.published('youtube')).toHaveLength(0);
+  await expect(card.getByText('Čaká na zverejnenie')).toBeVisible();
+  // Now it is the usual question.
+  await card.getByRole('button', { name: 'Zverejniť' }).click();
+  await expect(card.getByText('Naozaj zverejniť túto verziu?')).toBeVisible();
+  // While it stands there, one more note comes.
+  await otherNote(clip, 'A ešte niečo');
+  await card.getByRole('button', { name: 'Áno, zverejniť' }).click();
+  await expect(card.getByText(UNSEEN)).toBeVisible();
+  await expect(clip.notes.getByText('A ešte niečo')).toBeVisible();
+  await expect(card.getByText('Naozaj zverejniť túto verziu?')).toHaveCount(0);
+  await card.getByRole('button', { name: 'Zverejniť' }).click();
+  await card.getByRole('button', { name: 'Áno, zverejniť' }).click();
+  await isOut(card);
+  expect(await clip.published('youtube')).toHaveLength(1);
+});
+
+test('a page left open does not plan over a note that it has not shown', async ({ clip, allow }) => {
+  const at = inHours(3);
+  const card = await openOld(clip);
+  await card.getByRole('button', { name: 'Naplánovať' }).click();
+  await choose(card, at);
+  await otherNote(clip, 'Toto ešte nezverejňujte');
+  allow(/status of 409/);
+  await card.getByRole('button', { name: 'Potvrdiť plán' }).click();
+  await expect(card.getByText(UNSEEN)).toBeVisible();
+  await expect(clip.notes.getByText('Toto ešte nezverejňujte')).toBeVisible();
+  await expect(card.getByText('Čaká na zverejnenie')).toBeVisible();
+  // The time is still chosen.
+  await card.getByRole('button', { name: 'Potvrdiť plán' }).click();
+  await expect(card.getByText('Naozaj naplánovať túto verziu?')).toBeVisible();
+  await card.getByRole('button', { name: 'Áno, naplánovať' }).click();
+  await isPlanned(card);
+  await expect(card.getByText(`Vyjde ${at.words}`)).toBeVisible();
+
+  // The same with another time; this plan is stopped by the newer note.
+  await card.getByRole('button', { name: 'Zmeniť čas' }).click();
+  await choose(card, inHours(5));
+  await otherNote(clip, 'A ešte niečo');
+  await card.getByRole('button', { name: 'Potvrdiť nový čas' }).click();
+  await expect(card.getByText(UNSEEN)).toBeVisible();
+  await expect(card.getByText('Preto nič nevyjde.')).toBeVisible();
+  await card.getByRole('button', { name: 'Zrušiť plán' }).click();
+  await expect(card.getByText('Čaká na zverejnenie')).toBeVisible();
+  expect(await clip.published('youtube')).toHaveLength(0);
 });

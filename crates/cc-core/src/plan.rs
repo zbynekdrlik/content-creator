@@ -274,6 +274,9 @@ mod tests {
         {
             assert!(!stop.is_over() && !stop.advice(false).contains("už nič"), "{stop:?}");
         }
+        let note = Stop::Note.advice(false);
+        let told = "Keď bude vybavená do naplánovaného času a video aj text ostanú rovnaké, plán znova platí.";
+        assert!(note.contains(told), "{note}");
         assert!(Stop::NoVideo.advice(true).contains("Skúšame to ďalej"));
     }
 
