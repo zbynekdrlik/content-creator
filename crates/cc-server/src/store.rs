@@ -185,7 +185,7 @@ fn begin_attempt(row: &mut Row, seen: &Text) -> Result<(), api::Error> {
 }
 
 /// Seconds since 1970.
-fn now() -> i64 {
+pub fn now() -> i64 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     now.as_secs().cast_signed()
 }

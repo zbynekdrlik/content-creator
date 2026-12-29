@@ -16,7 +16,7 @@ use cc_publish::{LONGEST_REPLY, ReadVideo};
 
 use super::statistics::{YOUTUBE, id_of};
 use super::{AGAIN, Answer, App, Who};
-use crate::store::{Begun, Reply};
+use crate::store::{Begun, Reply, now};
 
 /// So long the page waits for the end of an answer. It goes on, and the page says that nobody knows.
 /// Cloudflare would end the connection after 100 seconds.
@@ -44,7 +44,9 @@ pub async fn comments(State(app): State<App>, Path(slug): Path<String>) -> Answe
     // The login that reads the numbers may know why there are none.
     let known = id_of(&out).and_then(|id| app.video(id));
     match (&mut comments, known) {
-        (Comments::Given(given), _) => mark(given, app.0.store.open_replies(&slug, YOUTUBE)?),
+        (Comments::Given(given), _) => {
+            mark(given, app.0.store.open_replies(&slug, YOUTUBE, app.reply_time())?);
+        }
         (Comments::Hidden | Comments::Off, Some(ReadVideo::Ours(counted, _)))
             if counted.visibility == Visibility::Private =>
         {
@@ -86,6 +88,12 @@ pub async fn reply(
 }
 
 impl App {
+    /// The moment, and how long after a press nobody can say yet that the answer is not there: a third
+    /// of the time for a video, so ten minutes. YouTube is given at most [`LONGEST_REPLY`] to take it.
+    fn reply_time(&self) -> (i64, Duration) {
+        (now(), self.0.look_after / 3)
+    }
+
     /// Ends with the result in the database, whatever happens on the way: until then no other answer
     /// goes to this comment.
     async fn send(self, video: String, reply: Reply, text: String) -> Replied {
@@ -120,5 +128,5 @@ pub async fn looked(
     Path(slug): Path<String>,
     Json(LookedReply { key, is_there }): Json<LookedReply>,
 ) -> Answer<()> {
-    Ok(Json(app.0.store.decide_reply(&slug, &key, &who, is_there)?))
+    Ok(Json(app.0.store.decide_reply(&slug, &key, &who, is_there, app.reply_time())?))
 }

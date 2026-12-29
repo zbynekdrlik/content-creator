@@ -185,6 +185,13 @@ pub const CONNECT_COMMENTS: &str = "Tlačidlo otvorí stránku Google. Vyberte n
 /// What a person has to know before; the address where it can be taken away follows.
 pub const COMMENTS_COULD: &str = "Pozor: toto povolenie by podľa pravidiel Google dovolilo videá aj mazať a meniť, užšie Google na odpovedanie nemá. Náš program ním iba číta komentáre a posiela odpovede, ktoré tu napíšete. Povolenie môžete kedykoľvek zrušiť v účte Google. Google tým môže odpojiť aj zverejňovanie a štatistiky, tie by potom bolo treba pripojiť znova. Zrušíte ho na stránke ";
 
+/// Why "Nie je tam" is not there until `when`, a time of the day.
+pub fn too_early_reply(when: &str) -> String {
+    format!(
+        "Ak odpoveď na YouTube nevidíte, počkajte: YouTube ju môže zverejniť aj neskôr. Že tam nie je, sa dá potvrdiť od {when}."
+    )
+}
+
 /// Our own server has not said what came of an answer to a comment.
 pub const REPLY_SILENT: &str = "Server neodpovedal, preto nevieme, či odpoveď odišla. Môžete znova stlačiť „Odpovedať“: tá istá odpoveď nevyjde dvakrát.";
 
@@ -210,6 +217,11 @@ pub fn seen(seen: &Seen, channel: Option<&str>, is_reading: bool) -> Option<Stri
 /// "26. 12.", with a space that does not break.
 pub fn day(date: Date) -> String {
     format!("{}.\u{a0}{}.", date.day(), date.month())
+}
+
+/// When the login for the numbers was taken away.
+pub fn deletion(on: Date) -> String {
+    format!("Ak štatistiky znova nepripojíte, uložené denné čísla sa {} zmažú.", day(on))
 }
 
 /// Which days the numbers are of, and when they were read. `since` is the day on which the one video

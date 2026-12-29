@@ -93,8 +93,8 @@ pub fn id_of(out: &Out) -> Option<&str> {
 }
 
 /// Our day at this moment.
-fn day_here(now: Timestamp) -> String {
-    now.to_zoned_datetime(here()).date().to_string()
+fn day_here(now: Timestamp) -> Date {
+    now.to_zoned_datetime(here()).date()
 }
 
 fn seen(kept: Option<&Kept>) -> Seen {
@@ -217,7 +217,7 @@ impl App {
             Ok(0) => {}
             Ok(lines) => tracing::warn!(
                 lines,
-                "the login for the numbers has not been valid for 30 days: the counts are deleted"
+                "the login for the numbers has not been valid for 28 days: the counts are deleted"
             ),
             Err(_) => tracing::error!("nothing is noted about the login for the numbers"),
         }
@@ -233,6 +233,10 @@ impl App {
             is_reading = tokio::time::timeout(WAIT, reading).await.is_err();
         }
         let clips = self.reading(move |app| Ok(app.numbers(out))).await?;
+        // Without a login nobody asks Google, so nothing is deleted either.
+        let is_refused = matches!(self.0.services.reading.login(), Login::Refused(_));
+        let deletion = self.0.store.deletion(YOUTUBE)?.filter(|_| is_refused);
+        let deletion = deletion.and_then(|at| Timestamp::from_second(at).ok()).map(day_here);
         let reading = &self.0.services.reading;
         let last = self.board();
         Ok(Json(Statistics {
@@ -242,6 +246,7 @@ impl App {
                 channel: last.channel.clone(),
             },
             is_reading,
+            deletion,
             last: last.videos.values().filter_map(Kept::last_day).max(),
             clips,
         }))
@@ -285,7 +290,7 @@ impl App {
 
 /// The lines for the database. Only of videos with numbers of their own.
 fn counts(out: &[Out], read: &Read, now: Timestamp) -> Vec<Count> {
-    let day = day_here(now);
+    let day = day_here(now).to_string();
     let one = |out: &Out| {
         let video = id_of(out)?;
         let ReadVideo::Ours(counted, why) = read.videos.get(video)? else { return None };
@@ -317,7 +322,7 @@ mod tests {
 
     #[test]
     fn a_day_here_begins_at_our_midnight() {
-        let day = |at: &str| day_here(at.parse().unwrap());
+        let day = |at: &str| day_here(at.parse().unwrap()).to_string();
         assert_eq!(day("2026-12-28T22:59:00Z"), "2026-12-28");
         assert_eq!(day("2026-12-28T23:00:00Z"), "2026-12-29");
         // In summer it is an hour more.

@@ -1,6 +1,6 @@
 use cc_core::stats::Numbers;
 use cc_core::{Service, api};
-use rusqlite::{Row, params};
+use rusqlite::{OptionalExtension as _, Row, params};
 
 use super::{Store, broken};
 
@@ -21,8 +21,9 @@ pub struct Count {
 }
 
 /// So long, in seconds, the numbers stay after the login was taken away.
-/// <https://developers.google.com/youtube/terms/developer-policies>, III.D.2.3 and III.E.4.
-const KEPT: i64 = 30 * 24 * 60 * 60;
+/// <https://developers.google.com/youtube/terms/developer-policies>, III.D.2.3 and III.E.4, allow 30
+/// days; it may be noticed late, so there are two to spare.
+const KEPT: i64 = 28 * 24 * 60 * 60;
 
 /// A clip that is out on a service.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,8 +107,23 @@ impl Store {
         done.map(|_| ()).map_err(|e| broken(&e))
     }
 
+    /// When the numbers of this service will be deleted, in Unix time. Nothing when its login counts, or
+    /// there are none.
+    ///
+    /// # Errors
+    /// When the database is broken.
+    pub fn deletion(&self, service: Service) -> Result<Option<i64>, api::Error> {
+        let since = self.db().query_row(
+            "SELECT since FROM revoked WHERE service = ?1
+             AND EXISTS (SELECT 1 FROM counts WHERE service = ?1)",
+            [service.key()],
+            |row| row.get::<_, i64>(0),
+        );
+        Ok(since.optional().map_err(|e| broken(&e))?.map(|since| since + KEPT))
+    }
+
     /// The service has said at `now`, in Unix time, that the login does not count any more. When it
-    /// has said nothing else for 30 days, the numbers of this service are deleted, and nothing else.
+    /// has said nothing else for 28 days, the numbers of this service are deleted, and nothing else.
     /// The answer is how many lines that were.
     ///
     /// # Errors
@@ -181,7 +197,7 @@ mod tests {
     }
 
     #[test]
-    fn the_numbers_go_thirty_days_after_the_login_and_nothing_else_does() {
+    fn the_numbers_go_twenty_eight_days_after_the_login_and_nothing_else_does() {
         const DAY: i64 = 24 * 60 * 60;
         let folder = tempfile::tempdir().unwrap();
         let store = Store::open(folder.path()).unwrap();
@@ -189,19 +205,19 @@ mod tests {
         store.count(&[count("2026-12-28", Some(1), None), other]).unwrap();
         let revoked = |store: &Store, day| store.login_is_revoked(Service::Youtube, day * DAY);
         assert_eq!(revoked(&store, 100).unwrap(), 0);
-        assert_eq!(revoked(&store, 129).unwrap(), 0);
+        assert_eq!(revoked(&store, 127).unwrap(), 0);
         // It counts for a moment, and the time begins anew.
         store.login_is_valid(Service::Youtube).unwrap();
         assert_eq!(revoked(&store, 131).unwrap(), 0);
-        assert_eq!(revoked(&store, 160).unwrap(), 0);
+        assert_eq!(revoked(&store, 158).unwrap(), 0);
         // The next server knows since when.
         drop(store);
         let store = Store::open(folder.path()).unwrap();
-        assert_eq!(revoked(&store, 161).unwrap(), 1);
+        assert_eq!(revoked(&store, 159).unwrap(), 1);
         assert!(store.counts("klip", Service::Youtube).unwrap().is_empty());
         assert_eq!(store.counts("klip", Service::Tiktok).unwrap().len(), 1);
         // Only once, and after a new login there may be new ones.
-        assert_eq!(revoked(&store, 162).unwrap(), 0);
+        assert_eq!(revoked(&store, 160).unwrap(), 0);
     }
 
     #[test]

@@ -242,6 +242,9 @@ pub struct Statistics {
     pub is_reading: bool,
     /// The last day that the service has given of any video.
     pub last: Option<Date>,
+    /// The login was taken away, and on this day the numbers that are kept for each day are deleted,
+    /// unless it is connected again.
+    pub deletion: Option<Date>,
     pub clips: Vec<ClipNumbers>,
 }
 

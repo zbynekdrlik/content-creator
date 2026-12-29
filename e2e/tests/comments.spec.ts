@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { expect, fits, test } from './rig';
+import { expect, fits, putLogin, removeLogins, test, toConnect } from './rig';
 
 const talk = (page: Page) => page.getByRole('region', { name: 'Komentáre' });
 const thread = (page: Page, who: string) => talk(page).locator('ul').first().locator(':scope > li').filter({ hasText: who });
@@ -78,6 +78,37 @@ test('an unknown result is told, and only a person sends it again', async ({ pag
   await first.getByRole('button', { name: 'Odpovedať' }).click();
   await expect(first.getByText('Odpoveď je na YouTube.')).toBeVisible();
   expect(await clip.replies(video)).toHaveLength(1);
+});
+
+test('that an answer is not there can be said only after ten minutes', async ({ page, clip, allow }) => {
+  await page.clock.install();
+  removeLogins();
+  putLogin('fake-refresh-0');
+  putLogin('fake-refresh-comments', 'youtube-comments');
+  await page.goto(`${toConnect}/#/${clip.slug}`);
+  await clip.putOut();
+  const first = thread(page, '@divak-jeden');
+  await first.getByRole('button', { name: 'Napísať odpoveď' }).click();
+  await first.getByLabel('Vaša odpoveď').fill('Ďakujeme!');
+  await clip.behave('youtube-comments', 'broken');
+  await first.getByRole('button', { name: 'Odpovedať' }).click();
+  await expect(first.getByText('Nevieme, či odpoveď vyšla.')).toBeVisible();
+  await clip.behave('youtube-comments', 'good');
+  const early = first.getByText(/YouTube ju môže zverejniť aj neskôr\. Že tam nie je, sa dá potvrdiť od \d+:\d\d\./);
+  await expect(early).toBeVisible();
+  await expect(first.getByRole('button', { name: 'Nie je tam' })).toHaveCount(0);
+  await expect(first.getByRole('button', { name: 'Je tam' })).toBeEnabled();
+  await fits(page);
+  await page.reload();
+  await expect(early).toBeVisible();
+  // By itself, without loading the page anew.
+  await page.clock.fastForward('11:00');
+  await expect(early).toHaveCount(0);
+  // The clock of the server has not moved, and that one counts.
+  allow(/status of 422/);
+  await first.getByRole('button', { name: 'Nie je tam' }).click();
+  await expect(first.getByText('Ešte je skoro.')).toBeVisible();
+  removeLogins();
 });
 
 test('an answer on its way is shown also after the page was loaded anew', async ({ page, clip }) => {

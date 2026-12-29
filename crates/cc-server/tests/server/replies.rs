@@ -155,6 +155,55 @@ async fn looked(rig: &Rig, key: &str, is_there: bool) -> StatusCode {
     rig.ask(Method::POST, &path, &json!({ "key": key, "is_there": is_there })).await.0
 }
 
+/// Moves the press into the past, or with a number below zero into the future, as after a clock that
+/// was set back.
+fn make_older(rig: &Rig, seconds: i64) {
+    let db = rusqlite::Connection::open(rig.folder.path().join("data/content-creator.db")).unwrap();
+    let sql = "UPDATE replies SET at = strftime('%Y-%m-%dT%H:%M:%SZ', at, ? || ' seconds')";
+    db.execute(sql, [(-seconds).to_string()]).unwrap();
+}
+
+/// YouTube may take the answer in after we have stopped waiting for its word.
+#[tokio::test]
+async fn that_an_answer_is_not_there_can_be_said_ten_minutes_after_the_press() {
+    let rig = rig().await;
+    rig.fake.behave("youtube-comments", Mode::Broken);
+    assert_eq!(reply(&rig, "press-one").await, Replied::Unknown);
+    rig.fake.behave("youtube-comments", Mode::Good);
+    let is_early = async |rig: &Rig, wait: std::ops::RangeInclusive<u64>| {
+        assert_eq!(looked(rig, "press-one", false).await, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(matches!(reply(rig, "press-two").await, Replied::Refused(_)));
+        let told = threads(rig).await[0]["open"]["wait"].as_u64().unwrap();
+        assert!(wait.contains(&told), "{told}");
+    };
+    is_early(&rig, 590..=600).await;
+    make_older(&rig, 9 * 60);
+    is_early(&rig, 50..=60).await;
+    // A clock that was set back by an hour makes it longer and not shorter.
+    make_older(&rig, -60 * 60);
+    is_early(&rig, 3650..=3660).await;
+    make_older(&rig, 60 * 60);
+    // The next server counts from the same moment.
+    let door = Door::Open("Manažérka".into());
+    let copy = copy_of(rig.folder.path());
+    let next = Rig::start(door, rig.fake.clone(), rig.settings.clone(), copy).await;
+    next.app.begin().unwrap();
+    is_early(&next, 50..=60).await;
+    make_older(&next, 60);
+    assert_eq!(threads(&next).await[0]["open"]["wait"], json!(0));
+    assert_eq!(looked(&next, "press-one", false).await, StatusCode::OK);
+    assert_eq!(reply(&next, "press-two").await, Replied::Sent);
+    assert_eq!(rig.fake.replies().len(), 1);
+}
+
+#[tokio::test]
+async fn that_an_answer_is_there_can_be_said_at_once() {
+    let rig = rig().await;
+    rig.fake.behave("youtube-comments", Mode::LostButTold);
+    assert_eq!(reply(&rig, "press-one").await, Replied::Unknown);
+    assert_eq!(looked(&rig, "press-one", true).await, StatusCode::OK);
+}
+
 #[tokio::test]
 async fn after_an_unknown_end_nothing_goes_out_until_a_person_has_decided() {
     for is_there in [false, true] {
@@ -168,6 +217,7 @@ async fn after_an_unknown_end_nothing_goes_out_until_a_person_has_decided() {
         let open = threads(&rig).await[0]["open"].clone();
         assert_eq!((&open["key"], &open["is_sending"]), (&json!("press-one"), &json!(false)));
 
+        make_older(&rig, 10 * 60);
         assert_eq!(looked(&rig, "press-one", is_there).await, StatusCode::OK);
         // Somebody else cannot say the opposite later.
         assert_eq!(looked(&rig, "press-one", !is_there).await, StatusCode::UNPROCESSABLE_ENTITY);
