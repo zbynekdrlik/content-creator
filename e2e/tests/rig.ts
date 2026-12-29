@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { type Locator, type Page, expect, test as base } from '@playwright/test';
 
@@ -10,6 +10,14 @@ export const withoutAccounts = process.env.E2E_WITHOUT_ACCOUNTS!;
 /** Here YouTube can be connected. */
 export const toConnect = process.env.E2E_CONNECT!;
 let number = 0;
+
+/** Moves the clock by which the plans go out so many seconds from the real one. */
+export const ahead = (seconds: number) => {
+  const file = process.env.E2E_AHEAD!;
+  // At once, or the server would read an empty file.
+  writeFileSync(`${file}-new`, String(Math.round(seconds)));
+  renameSync(`${file}-new`, file);
+};
 
 const toConnectAt = (name: string) => join(process.env.E2E_FOLDER!, 'accounts-to-connect', name);
 
@@ -155,6 +163,7 @@ export const test = base.extend<{ clip: Clip; said: string[]; allow: (line: RegE
   },
   clip: async ({ page }, use) => {
     const clip = new Clip(page);
+    ahead(0);
     for (const service of [...SERVICES, ...OTHERS]) await clip.behave(service, 'good');
     await use(clip);
   },

@@ -1,15 +1,34 @@
 //! What the page says about a state. The words of the rules and errors are in `cc-core`.
 
-use cc_core::api::Visibility;
+use cc_core::api::{self, Connection, Visibility};
+use cc_core::plan::PlanState;
 use cc_core::stats::{Measure, Seen, Span};
 use cc_core::{NoteState, Service, State};
 
-use jiff::civil::Date;
+use jiff::civil::{Date, DateTime, Weekday};
 
 use crate::server;
 
-/// On the label beside the name of the service.
-pub const fn label(service: Service, state: State, by_hand: bool) -> &'static str {
+/// The label beside the name of the service, and its colour.
+pub fn label_of(post: &api::Post) -> (&'static str, &'static str) {
+    match planned(post).map(|plan| plan.state) {
+        Some(PlanState::Waiting) => ("planned", "Naplánované"),
+        Some(PlanState::Missed) => ("failed", "Plán nevyšiel"),
+        _ => {
+            let by_hand = post.connection == Connection::ByHand;
+            (post.state.key(), label(post.service, post.state, by_hand))
+        }
+    }
+}
+
+/// The plan of a post, where it says something beside the state: it waits or was missed while the
+/// clip is not out, or it has begun what is told now.
+pub fn planned(post: &api::Post) -> Option<&api::Plan> {
+    let is_open = post.state.edit().is_ok();
+    post.plan.as_ref().filter(|plan| is_open || plan.state == PlanState::Begun)
+}
+
+const fn label(service: Service, state: State, by_hand: bool) -> &'static str {
     match (state, service) {
         (State::Draft, _) if by_hand => "Nahráva sa ručne",
         (State::Draft, _) => "Čaká na zverejnenie",
@@ -20,6 +39,76 @@ pub const fn label(service: Service, state: State, by_hand: bool) -> &'static st
         (State::Unknown, _) => "Treba skontrolovať",
     }
 }
+
+/// "utorok 29. 12. o 19:00", as it stands after "na". The year only when it is not `this`.
+fn day_and_time(at: DateTime, this: i16) -> String {
+    let day = match at.weekday() {
+        Weekday::Monday => "pondelok",
+        Weekday::Tuesday => "utorok",
+        Weekday::Wednesday => "stredu",
+        Weekday::Thursday => "štvrtok",
+        Weekday::Friday => "piatok",
+        Weekday::Saturday => "sobotu",
+        Weekday::Sunday => "nedeľu",
+    };
+    let year = if at.year() == this { String::new() } else { format!("\u{a0}{}", at.year()) };
+    format!("{day} {}{year} o\u{a0}{}:{:02}", self::day(at.date()), at.hour(), at.minute())
+}
+
+/// "v utorok 29. 12. o 19:00"
+pub fn moment(at: DateTime, this_year: i16) -> String {
+    let before = if at.weekday() == Weekday::Thursday { "vo" } else { "v" };
+    format!("{before}\u{a0}{}", day_and_time(at, this_year))
+}
+
+/// As the browser's own field for a time wants it.
+pub fn time_of(at: DateTime) -> String {
+    format!("{:02}:{:02}", at.hour(), at.minute())
+}
+
+/// What a plan does. `when` is a [`moment`].
+pub fn goes_out(service: Service, when: &str) -> String {
+    match service {
+        Service::Tiktok => format!("Do aplikácie TikTok príde {when}"),
+        _ => format!("Vyjde {when}"),
+    }
+}
+
+pub const fn some_minutes(service: Service) -> &'static str {
+    match service {
+        Service::Tiktok => {
+            "Bude tam o niekoľko minút neskôr, keď sa video nahrá. Zverejníte ho potom v aplikácii."
+        }
+        _ => "Vidieť ho bude o niekoľko minút neskôr, keď sa nahrá a služba ho spracuje.",
+    }
+}
+
+/// `why` is what stands in the way of a plan at this moment.
+pub fn would_not(why: &str) -> String {
+    format!("Zatiaľ by nič nevyšlo. {why} Ak to tak ostane, v naplánovanom čase sa nič nezverejní.")
+}
+
+pub fn missed(plan: &api::Plan, this_year: i16) -> String {
+    let (when, why) = (moment(plan.at, this_year), plan.why.as_deref().unwrap_or_default());
+    format!("Podľa plánu malo video vyjsť {when}, ale nič sa nezverejnilo. {why}")
+}
+
+pub const AFTER_MISSED: &str = "Klip môžete zverejniť teraz alebo naplánovať znova.";
+
+/// Of a plan that has begun; how it ended is told beside it.
+pub fn was_planned(plan: &api::Plan, this_year: i16) -> String {
+    let told = format!("Plán bol na {}.", day_and_time(plan.at, this_year));
+    match plan.late {
+        Some(late) => {
+            format!("{told} Začalo sa to neskôr, {}.", moment(late, this_year))
+        }
+        None => told,
+    }
+}
+
+/// While a plan waits.
+pub const LOCKED: &str = "Text sa dá zmeniť, až keď plán zrušíte.";
+pub const NOT_IN_PLAN: &str = "Vaše neuložené zmeny v pláne nie sú.";
 
 /// What it means for the person, where the label is not enough.
 pub fn meaning(service: Service, state: State) -> Option<String> {
@@ -233,6 +322,47 @@ mod tests {
         {
             assert_eq!(number(n), told);
         }
+    }
+
+    #[test]
+    fn a_planned_time_is_a_whole_sentence() {
+        let at = |day, hour| jiff::civil::date(2026, 12, day).at(hour, 5, 0, 0);
+        let told = goes_out(Service::Youtube, &moment(at(29, 19), 2026));
+        assert_eq!(told.replace('\u{a0}', " "), "Vyjde v utorok 29. 12. o 19:05");
+        let days = [
+            "v pondelok",
+            "v utorok",
+            "v stredu",
+            "vo štvrtok",
+            "v piatok",
+            "v sobotu",
+            "v nedeľu",
+        ];
+        for (number, day) in days.into_iter().enumerate() {
+            let told = moment(at(21 + number as i8, 9), 2026).replace('\u{a0}', " ");
+            assert!(told.starts_with(day) && told.ends_with(". 12. o 9:05"), "{told}");
+        }
+        // In another year it is told which.
+        assert!(moment(at(29, 19), 2025).contains("12.\u{a0}2026 o"));
+        assert!(goes_out(Service::Tiktok, "v utorok").contains("aplikácie TikTok"));
+        assert_eq!(time_of(at(29, 9)), "09:05");
+    }
+
+    #[test]
+    fn a_plan_that_was_late_or_missed_says_so() {
+        let at = |hour| jiff::civil::date(2026, 12, 29).at(hour, 0, 0, 0);
+        let state = PlanState::Missed;
+        let why = Some("Video sa zmenilo.".into());
+        let mut plan =
+            api::Plan { number: 1, at: at(19), who: "Jana".into(), state, why, late: None };
+        let told = missed(&plan, 2026);
+        assert!(
+            told.contains("nič sa nezverejnilo") && told.ends_with("Video sa zmenilo."),
+            "{told}"
+        );
+        assert!(!was_planned(&plan, 2026).contains("neskôr"));
+        plan.late = Some(at(20));
+        assert!(was_planned(&plan, 2026).contains("neskôr, v\u{a0}utorok"));
     }
 
     #[test]

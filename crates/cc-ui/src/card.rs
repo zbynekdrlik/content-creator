@@ -3,12 +3,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use cc_core::api::{self, Connection, Purpose, Visibility};
+use cc_core::plan::PlanState;
 use cc_core::{Service, State, Text, account_name, counts, problems};
+use jiff::civil::DateTime;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use wasm_bindgen_futures::JsFuture;
 
 use crate::connect::ConnectKey;
+use crate::plan::{self, Choose, Choosing};
 use crate::{Told, server, words};
 
 /// A text in the hands of a person: what it began from, and what is written now.
@@ -105,7 +108,12 @@ pub fn Card(
     let is_silent = Memo::new(move |_| post.with(|p| p.as_ref().is_some_and(|p| p.is_silent)));
     let does_not_know =
         Memo::new(move |_| post.with(|p| p.as_ref().is_some_and(|p| p.does_not_know)));
-    let is_open = Memo::new(move |_| state.get().edit().is_ok());
+    let plan = Memo::new(move |_| post.with(|p| words::planned(p.as_ref()?).cloned()));
+    let plan_is = Memo::new(move |_| plan.with(|p| p.as_ref().map(|p| (p.number, p.state))));
+    let is_waiting = Memo::new(move |_| matches!(plan_is.get(), Some((_, PlanState::Waiting))));
+    let is_missed = Memo::new(move |_| matches!(plan_is.get(), Some((_, PlanState::Missed))));
+    // The text of a plan that waits is the one that goes out.
+    let is_open = Memo::new(move |_| state.get().edit().is_ok() && !is_waiting.get());
     let is_right = Memo::new(move |_| draft.with(|draft| problems(service, &draft.now).is_empty()));
 
     // From the press of any button until the server has answered.
@@ -152,14 +160,66 @@ pub fn Card(
             answered(answer);
         });
     };
-    let can_press = Memo::new(move |_| {
-        !is_busy.get()
+    let is_pressable = Memo::new(move |_| {
+        is_open.get()
             && !is_changed.get()
             && is_ready.get()
             && is_right.get()
             && !is_new.get()
             && watched.with(Option::is_some)
     });
+    let can_press = Memo::new(move |_| is_pressable.get() && !is_busy.get());
+    // While a time is chosen the other keys are off, so that nobody takes one for another.
+    let choosing = RwSignal::new(None::<Choosing>);
+    Effect::new(move |_| {
+        // Another plan is there, or none any more.
+        plan_is.track();
+        choosing.set(None);
+    });
+    Effect::new(move |_| {
+        if choosing.get() == Some(Choosing::New) && !is_pressable.get() {
+            choosing.set(None);
+        }
+    });
+    let confirm = Callback::new(move |at: DateTime| {
+        let Some(choosing) = choosing.get_untracked() else { return };
+        if !begin() {
+            return;
+        }
+        spawn_local(async move {
+            let slug = slug.get_value();
+            answered(match choosing {
+                Choosing::New => {
+                    let seen = draft.with_untracked(|draft| draft.now.clone());
+                    let watched = watched.get_untracked().unwrap_or_default();
+                    server::plan(&slug, service, seen, watched, at).await
+                }
+                Choosing::Move(plan) => server::move_plan(&slug, service, plan, at).await,
+            });
+        });
+    });
+    let cancel_plan = move |_| {
+        let Some((number, _)) = plan_is.get_untracked() else { return };
+        if !begin() {
+            return;
+        }
+        spawn_local(async move {
+            answered(server::cancel_plan(&slug.get_value(), service, number).await);
+        });
+    };
+    let choose = move || {
+        choosing.get().map(|now| {
+            let from = plan.with_untracked(|plan| plan.as_ref().map(|plan| plan.at));
+            let from = from.filter(|_| now != Choosing::New);
+            let back = Callback::new(move |()| {
+                trouble.set(None);
+                choosing.set(None);
+            });
+            view! {
+                <Choose service choosing=now from has_open_note is_off=is_busy confirm back />
+            }
+        })
+    };
     // Whether the person is asked once more. When there is nothing to ask about any more, or nothing
     // can be published, the next press begins anew.
     let is_asked = RwSignal::new(false);
@@ -285,12 +345,42 @@ pub fn Card(
         <section class="card" aria-label=service.name()>
             <header>
                 <h2>{service.name()}</h2>
-                <span class=move || format!("label {}", state.get().key())>
-                    {move || words::label(service, state.get(), by_hand.get())}
-                </span>
+                {move || post.with(|post| {
+                    let (class, label) = words::label_of(post.as_ref()?);
+                    Some(view! { <span class=format!("label {class}")>{label}</span> })
+                })}
             </header>
             {account}
-            <Outcome service post state />
+            // What was said about an older try would stand against the plan.
+            <Show when=move || !is_waiting.get() && !is_missed.get()>
+                <Outcome service post state />
+            </Show>
+            <div class="result" role="status">
+                <plan::Told service plan can_press=is_pressable />
+            </div>
+            <Show when=move || is_waiting.get()>
+                {move || words::before(visibility.get()).map(|words| view! { <p>{words}</p> })}
+                <p class="quiet">{words::LOCKED}</p>
+                <Show when=move || is_changed.get()>
+                    <p class="problem">{words::NOT_IN_PLAN}</p>
+                </Show>
+                <div class="keys">
+                    <button
+                        type="button"
+                        class="ws-key"
+                        disabled=move || is_busy.get() || choosing.get().is_some()
+                        on:click=move |_| {
+                            choosing.set(plan_is.get_untracked().map(|(number, _)| Choosing::Move(number)));
+                        }
+                    >
+                        "Zmeniť čas"
+                    </button>
+                    <button type="button" class="ws-key" disabled=is_busy on:click=cancel_plan>
+                        "Zrušiť plán"
+                    </button>
+                </div>
+                {choose}
+            </Show>
             <Show when=move || state.get() == State::Unknown>
                 <Show when=move || does_not_know.get()>
                     <p>{words::DOES_NOT_KNOW}</p>
@@ -360,17 +450,35 @@ pub fn Card(
                     >
                         "Uložiť"
                     </button>
-                    <Show when=move || !by_hand.get()>
+                </div>
+                <Show when=move || !by_hand.get()>
+                    <div class="keys">
                         <button
                             type="button"
                             class="ws-key main"
-                            disabled=move || !can_press.get() || is_asked.get()
+                            disabled=move || {
+                                !can_press.get() || is_asked.get() || choosing.get().is_some()
+                            }
                             on:click=press
                         >
                             "Zverejniť"
                         </button>
-                    </Show>
-                </div>
+                        <button
+                            type="button"
+                            class="ws-key"
+                            disabled=move || {
+                                !can_press.get() || is_asked.get() || choosing.get().is_some()
+                            }
+                            on:click=move |_| {
+                                trouble.set(None);
+                                choosing.set(Some(Choosing::New));
+                            }
+                        >
+                            "Naplánovať"
+                        </button>
+                    </div>
+                </Show>
+                {choose}
                 // Below the key, so that the second click of a nervous finger does not say yes.
                 <Show when=move || is_asked.get()>
                     <p role="alert">

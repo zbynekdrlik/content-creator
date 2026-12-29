@@ -1,7 +1,8 @@
-use cc_core::api::{self, Connection};
+use cc_core::api;
+use cc_core::plan::PlanState;
 use leptos::prelude::*;
 
-use crate::{Told, notes, statistics, words};
+use crate::{Told, notes, plan, statistics, words};
 
 #[component]
 pub fn List() -> impl IntoView {
@@ -26,13 +27,22 @@ pub fn List() -> impl IntoView {
 
 #[component]
 fn Line(clip: api::Clip) -> impl IntoView {
+    let year = plan::this_year();
     let services = clip.posts.into_iter().map(|post| {
+        let (class, label) = words::label_of(&post);
+        let plan = words::planned(&post).filter(|plan| plan.state != PlanState::Begun);
+        let plan = plan.map(|plan| {
+            let is_stopped = plan.state == PlanState::Waiting && plan.why.is_some();
+            view! {
+                <span class="planned-for">{words::moment(plan.at, year)} ", " {plan.who.clone()}</span>
+                {is_stopped.then_some(view! { <span class="problem">"Zatiaľ by nič nevyšlo."</span> })}
+            }
+        });
         view! {
             <span class="service">
                 <span>{post.service.name()}</span>
-                <span class=format!("label {}", post.state.key())>
-                    {words::label(post.service, post.state, post.connection == Connection::ByHand)}
-                </span>
+                <span class=format!("label {class}")>{label}</span>
+                {plan}
             </span>
         }
     });

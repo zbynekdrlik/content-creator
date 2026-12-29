@@ -6,6 +6,7 @@ mod clip;
 mod connect;
 mod list;
 mod notes;
+mod plan;
 mod server;
 mod statistics;
 mod talk;
