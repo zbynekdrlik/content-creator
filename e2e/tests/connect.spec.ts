@@ -84,7 +84,7 @@ test('a login that is over is connected again', async ({ page, clip }) => {
   await expect(page.getByText('YouTube je pripojený.')).toBeVisible();
   await expect(card.getByText(/vypršalo|znova pripojiť/)).toHaveCount(0);
   await card.getByRole('button', { name: 'Zverejniť' }).click();
-  await expect(card.getByText('Zverejnené', { exact: true })).toBeVisible();
+  await expect(card.getByText('Nahraté, nie je verejné', { exact: true })).toBeVisible();
 });
 
 test('nobody loses a text on the way to Google', async ({ page, clip }) => {
