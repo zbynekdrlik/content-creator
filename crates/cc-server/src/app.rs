@@ -19,7 +19,7 @@ use cc_core::api::{Connection, Purpose, Returned};
 use cc_core::{
     NoteState, Service, State as PostState, Text, answer_problem, api, problems, sent_problem,
 };
-use cc_publish::{Done, Failure, NotConnected, Said, Services, Video, Videos, Why};
+use cc_publish::{Done, Failure, NotConnected, Note, Said, Services, Video, Videos, Why};
 use jiff::tz::TimeZone;
 use serde::Deserialize;
 use tokio::sync::{Notify, broadcast};
@@ -372,21 +372,36 @@ impl App {
         let attempt = Attempt { clip: of.clip.into(), service: of.service, number: row.attempt };
         let plan = self.planned(of.clip, of.service, found, &row)?;
         let ask = self.0.asks.about(&attempt).filter(|_| row.state == PostState::Unknown);
+        let wait = row.wait(self.0.look_after);
+        let not_public = Note::NotPublic.words();
+        let mut note = row.note.filter(|note| !self.0.services.is_mended(of.service, note));
+        let mut is_hidden = false;
+        if row.state == PostState::Published {
+            // What was read last is newer than what the upload has said.
+            let read = self.is_seen_by_all(of.service, row.link.as_deref());
+            is_hidden = read.map_or(note.as_deref() == Some(not_public), |is_seen| !is_seen);
+            if is_hidden {
+                note.get_or_insert_with(|| not_public.into());
+            } else {
+                note = note.filter(|note| note != not_public);
+            }
+        }
         Ok(api::Post {
             service: of.service,
             connection: self.0.services.connection(of.service),
             can_connect: self.0.address.is_some() && self.0.services.can_connect(of.service),
             visibility: self.0.services.visibility(of.service),
             account: self.0.addresses.get(&of.service).cloned(),
-            wait: row.wait(self.0.look_after),
+            wait,
             attempt: row.attempt,
             does_not_know: ask.is_some_and(|ask| ask.does_not_know()),
             is_silent: ask.is_some_and(|ask| ask.is_silent(self.silence())),
             state: row.state,
             text: row.text,
             link: row.link,
+            is_hidden,
             by_hand: row.by_hand,
-            note: row.note.filter(|note| !self.0.services.is_mended(of.service, note)),
+            note,
             answer: row.answer,
             plan,
         })

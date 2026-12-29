@@ -65,6 +65,28 @@ async fn a_clip_has_its_numbers_and_so_has_the_overview() {
 }
 
 #[tokio::test]
+async fn who_sees_the_video_is_what_was_read_last() {
+    // The upload says "not public", and somebody has made it public at YouTube since.
+    let rig = Rig::new().await;
+    rig.fake.behave("youtube", Mode::Partly);
+    put_out(&rig).await;
+    let post = rig.post(Service::Youtube).await;
+    assert!(post.is_hidden && post.note.unwrap().contains("nie je verejné"));
+    cc_fake::connect_reading(&accounts(&rig)).unwrap();
+    of_clip(&rig).await;
+    let post = rig.post(Service::Youtube).await;
+    assert_eq!((post.is_hidden, post.note, post.state), (false, None, State::Published));
+
+    // The upload says nothing, and YouTube keeps it private.
+    let rig = self::rig().await;
+    assert!(!rig.post(Service::Youtube).await.is_hidden);
+    rig.fake.behave("youtube-read", Mode::Private);
+    of_clip(&rig).await;
+    let post = rig.post(Service::Youtube).await;
+    assert!(post.is_hidden && post.note.unwrap().contains("nie je verejné"));
+}
+
+#[tokio::test]
 async fn without_a_login_nothing_is_asked() {
     let rig = Rig::new().await;
     put_out(&rig).await;
