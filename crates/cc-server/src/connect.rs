@@ -9,6 +9,7 @@ use axum::Router;
 use axum::extract::{Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
+use cc_core::api::Purpose;
 use cc_publish::{GoogleLogin, Settings};
 use serde::Deserialize;
 use tokio::net::TcpListener;
@@ -45,25 +46,26 @@ pub struct Try {
     begun: Instant,
 }
 
-/// The last try of each person.
+/// The last try of each person, one for each login: whoever connects the numbers does not spoil a
+/// try to connect the publishing.
 #[derive(Default)]
-pub struct Tries(Mutex<HashMap<String, Try>>);
+pub struct Tries(Mutex<HashMap<(String, Purpose), Try>>);
 
 impl Tries {
     pub fn begin(&self, who: &str, login: GoogleLogin, clip: Option<String>) {
         let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         all.retain(|_, one| one.begun.elapsed() < PATIENCE);
-        all.insert(who.into(), Try { login, clip, begun: Instant::now() });
+        all.insert((who.into(), login.purpose()), Try { login, clip, begun: Instant::now() });
     }
 
     /// The try of this person that `state` belongs to, once and not too late. An answer that is
     /// not its own leaves it as it is.
     pub fn take(&self, who: &str, state: &str) -> Option<Try> {
         let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if !all.get(who)?.login.is_ours(state) {
-            return None;
-        }
-        all.remove(who).filter(|one| one.begun.elapsed() < PATIENCE)
+        let is_it =
+            |((of, _), one): &(&(String, Purpose), &Try)| of == who && one.login.is_ours(state);
+        let key = all.iter().find(is_it)?.0.clone();
+        all.remove(&key).filter(|one| one.begun.elapsed() < PATIENCE)
     }
 }
 
@@ -180,7 +182,8 @@ mod tests {
             let (login, state) = login();
             tries.begin("Jana", login, None);
             let begun = Instant::now().checked_sub(Duration::from_mins(minutes)).unwrap();
-            tries.0.lock().unwrap().get_mut("Jana").unwrap().begun = begun;
+            tries.0.lock().unwrap().get_mut(&("Jana".into(), Purpose::Publish)).unwrap().begun =
+                begun;
             assert_eq!(tries.take("Jana", &state).is_some(), is_there, "{minutes}");
         }
         let ((first, old), (second, new)) = (login(), login());

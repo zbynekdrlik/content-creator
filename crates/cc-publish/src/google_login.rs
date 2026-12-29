@@ -17,12 +17,22 @@ use serde_json::Value;
 
 use crate::accounts::{Accounts, Google};
 use crate::http::{SHORT, send};
+use crate::permissions::Permissions;
 use crate::proof::{Trouble, Why};
 use crate::secrets::Secrets;
-use crate::{Settings, Tools, client, permissions, reading, youtube};
+use crate::{Settings, Tools, client, permissions, session, youtube};
 
 /// The application at Google, as Google gives it for download.
 const CLIENT: &str = "youtube-client.json";
+
+/// The file of a login and what it may do. Each has its own, and none does the work of another.
+pub const fn of(purpose: Purpose) -> (&'static str, &'static Permissions) {
+    match purpose {
+        Purpose::Publish => ("youtube.json", &permissions::YOUTUBE),
+        Purpose::Read => ("youtube-read.json", &permissions::YOUTUBE_READ),
+        Purpose::Comment => ("youtube-comments.json", &permissions::YOUTUBE_COMMENTS),
+    }
+}
 
 /// One try to connect.
 pub struct GoogleLogin {
@@ -92,14 +102,6 @@ impl GoogleLogin {
         self.purpose
     }
 
-    /// Where this login is kept.
-    pub(crate) const fn file(&self) -> &'static str {
-        match self.purpose {
-            Purpose::Publish => "youtube.json",
-            Purpose::Read => reading::LOGIN,
-        }
-    }
-
     /// The page of Google where the person says yes.
     ///
     /// # Errors
@@ -107,11 +109,7 @@ impl GoogleLogin {
     pub fn address(&self) -> Result<String, String> {
         let challenge = digest(&SHA256, self.verifier.as_bytes());
         let challenge = BASE64_URL_SAFE_NO_PAD.encode(challenge);
-        let scope = match self.purpose {
-            Purpose::Publish => permissions::YOUTUBE.needed,
-            Purpose::Read => permissions::YOUTUBE_READ.needed,
-        };
-        let scope = scope.join(" ");
+        let scope = of(self.purpose).1.needed.join(" ");
         let query = [
             ("client_id", &*self.client_id),
             ("redirect_uri", &self.redirect),
@@ -149,7 +147,7 @@ impl GoogleLogin {
             _ => trouble.answer,
         })?;
         let accounts = Accounts::new(Some(self.accounts.clone()));
-        accounts.keep_file(self.file(), &account).map_err(|error| error.to_string())
+        accounts.keep_file(of(self.purpose).0, &account).map_err(|error| error.to_string())
     }
 
     /// The login for `code`, when it may do what it should and nothing more. The trouble has no
@@ -184,7 +182,7 @@ impl GoogleLogin {
         let tools = Tools { http: &http, settings: &self.settings, secrets: &secrets };
         let checked = match self.purpose {
             Purpose::Publish => youtube::check(tools, access).await,
-            Purpose::Read => reading::check(tools, access).await,
+            purpose => session::check(tools, access, of(purpose).1).await,
         };
         checked.map_err(|trouble| trouble.cleaned(&secrets))?;
         Ok(Google {

@@ -4,9 +4,11 @@
 //! another press is harmless. How that can be said is in the module `proof`, and nowhere else.
 //!
 //! There is no call that deletes or changes anything at a service, and a test holds the list of all
-//! calls that there are. What only reads is in the module `reading`, with a list of its own.
+//! calls that there are. What reads the numbers and what answers
+//! comments are in `reading` and `comments`, each with a login and a list of its own.
 
 mod accounts;
+mod comments;
 mod facebook;
 mod google_login;
 mod http;
@@ -16,6 +18,7 @@ mod permissions;
 mod proof;
 mod reading;
 mod secrets;
+mod session;
 mod tiktok;
 mod video;
 mod youtube;
@@ -30,11 +33,14 @@ use cc_core::{Service, Text};
 use tokio::sync::Mutex;
 
 use accounts::Accounts;
+pub use comments::Commenting;
 pub use google_login::GoogleLogin;
 use proof::{Before, NotOut};
 pub use proof::{Failure, Trouble, Why};
-pub use reading::{NoNumbers, Read, ReadVideo, Reading};
+pub use reading::{Read, ReadVideo, Reading};
 use secrets::Secrets;
+pub use session::NoAnswer;
+use session::OwnLogin;
 pub use video::{Video, Videos};
 
 /// The clip is out.
@@ -277,8 +283,10 @@ pub struct Services {
     refused: std::sync::Mutex<BTreeMap<Service, (Option<SystemTime>, Why)>>,
     /// The logins that do not count any more at the service itself, the same way.
     over: std::sync::Mutex<BTreeMap<Service, SystemTime>>,
-    /// What only reads, with a login of its own.
+    /// The numbers of what is out, with a login of its own that only reads.
     pub reading: Reading,
+    /// The comments and our answers, with a login of its own too.
+    pub commenting: Commenting,
 }
 
 /// Makes the client of a service from its login and runs `$run` with it.
@@ -318,8 +326,11 @@ impl Services {
     /// When this computer cannot make an HTTPS connection at all.
     pub fn new(accounts: Option<PathBuf>, settings: Settings) -> Result<Self, reqwest::Error> {
         let http = client()?;
+        let own =
+            |purpose| OwnLogin::new(purpose, accounts.clone(), settings.clone(), http.clone());
         Ok(Self {
-            reading: Reading::new(accounts.clone(), settings.clone(), http.clone()),
+            reading: Reading(own(Purpose::Read)),
+            commenting: Commenting(own(Purpose::Comment)),
             accounts: Accounts::new(accounts),
             settings,
             http,
@@ -369,6 +380,15 @@ impl Services {
             && !self.is_free(service)
     }
 
+    /// The login that is not for publishing.
+    const fn own(&self, purpose: Purpose) -> Option<&OwnLogin> {
+        match purpose {
+            Purpose::Publish => None,
+            Purpose::Read => Some(&self.reading.0),
+            Purpose::Comment => Some(&self.commenting.0),
+        }
+    }
+
     /// One try to connect YouTube; `redirect` is where Google sends the person afterwards.
     ///
     /// # Errors
@@ -378,8 +398,8 @@ impl Services {
         purpose: Purpose,
         redirect: String,
     ) -> Result<GoogleLogin, NotConnected> {
-        if purpose == Purpose::Read {
-            return self.reading.begin_connect(redirect);
+        if let Some(own) = self.own(purpose) {
+            return own.begin_connect(redirect);
         }
         let _alone = self.alone_to_connect().await?;
         let folder = self.accounts.folder().unwrap_or(std::path::Path::new(""));
@@ -398,8 +418,8 @@ impl Services {
         state: &str,
         code: &str,
     ) -> Result<(), NotConnected> {
-        if login.purpose() == Purpose::Read {
-            return self.reading.connect(login, state, code).await;
+        if let Some(own) = self.own(login.purpose()) {
+            return own.connect(login, state, code).await;
         }
         let _alone = self.alone_to_connect().await?;
         let written = self.accounts.written(Service::Youtube);

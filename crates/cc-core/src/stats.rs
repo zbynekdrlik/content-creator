@@ -1,5 +1,5 @@
-//! The numbers and the comments of a video that is out: what the server and the page say to each
-//! other about them, and how a time is counted. A number that the service has not given is missing,
+//! The numbers of a video that is out: what the server and the page say to each other about them,
+//! and how a time is counted. A number that the service has not given is missing,
 //! never 0.
 
 use jiff::civil::Date;
@@ -181,7 +181,7 @@ impl Span {
     }
 }
 
-/// How it stands with the login that only reads.
+/// How it stands with a login that is not for publishing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "is", content = "why", rename_all = "lowercase")]
 pub enum Login {
@@ -191,7 +191,7 @@ pub enum Login {
     Refused(String),
 }
 
-/// Who reads the numbers.
+/// Whose login it is that reads the numbers or the comments.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reader {
     pub login: Login,
@@ -241,88 +241,6 @@ pub struct Statistics {
     /// The last day that the service has given of any video.
     pub last: Option<Date>,
     pub clips: Vec<ClipNumbers>,
-}
-
-/// `GET /api/clips/{slug}/comments`. They are read when somebody asks and are kept nowhere.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "is", content = "what", rename_all = "lowercase")]
-pub enum Comments {
-    Given(Given),
-    /// The key is not there yet.
-    NoKey,
-    /// Nobody can write one at this video.
-    Off,
-    Private,
-    /// The service does not show them to everybody.
-    Hidden,
-    /// The questions of this day are used up.
-    Quota,
-    BadKey,
-    NotEnabled,
-    Silent,
-    /// Nobody knows which video it is.
-    NoLink,
-    OtherChannel,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Given {
-    /// The newest first.
-    pub list: Vec<Comment>,
-    /// There are older ones, which are not here.
-    pub is_more: bool,
-}
-
-/// The words of a stranger: they are shown as text and never as anything else.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Comment {
-    /// Opens this very comment at the service, to answer it there.
-    pub link: String,
-    pub who: String,
-    pub text: String,
-    /// In UTC.
-    pub when: String,
-    pub likes: Option<i64>,
-    pub replies: Vec<Self>,
-    /// There are more of them than these.
-    pub has_more_replies: bool,
-}
-
-impl Comments {
-    /// For the person at the page, when there are none to show.
-    #[must_use]
-    pub const fn words(&self) -> Option<&'static str> {
-        Some(match self {
-            Self::Given(Given { list, .. }) if list.is_empty() => {
-                "Zatiaľ tu nie je žiadny komentár."
-            }
-            Self::Given(_) => return None,
-            Self::NoKey => "Komentáre ešte nie sú nastavené. Štatistiky fungujú aj bez nich.",
-            Self::Off => "Komentáre sú pri tomto videu na YouTube vypnuté.",
-            Self::Private => {
-                "Video je na YouTube súkromné, preto sa jeho komentáre nedajú načítať. Zobrazia sa, keď bude verejné."
-            }
-            Self::Hidden => {
-                "YouTube komentáre k tomuto videu neukázal. Video je asi súkromné alebo zmazané."
-            }
-            Self::Quota => {
-                "YouTube dovolí za deň iba určitý počet otázok a ten sa už minul. Komentáre znova ukáže po 9. hodine ráno."
-            }
-            Self::BadKey => {
-                "YouTube neprijal kľúč, ktorým sa komentáre čítajú. Musí sa na to pozrieť technik."
-            }
-            Self::NotEnabled => {
-                "Čítanie komentárov ešte nie je v Google zapnuté. Musí sa na to pozrieť technik."
-            }
-            Self::Silent => "YouTube komentáre teraz neposlal. Skúste to o chvíľu znova.",
-            Self::NoLink => {
-                "Nevieme, ktoré video na YouTube to je, preto sa jeho komentáre nedajú načítať."
-            }
-            Self::OtherChannel => {
-                "Video nie je na pripojenom kanáli, preto jeho komentáre neukazujeme."
-            }
-        })
-    }
 }
 
 /// The id of a YouTube video, from the link that was kept when it went out.
@@ -405,26 +323,5 @@ mod tests {
         ] {
             assert_eq!(video_id(bad), None, "{bad}");
         }
-    }
-
-    #[test]
-    fn each_reason_for_no_comments_has_its_own_words() {
-        let none = Given { list: Vec::new(), is_more: false };
-        let all = [
-            Comments::Given(none),
-            Comments::NoKey,
-            Comments::Off,
-            Comments::Private,
-            Comments::Hidden,
-            Comments::Quota,
-            Comments::BadKey,
-            Comments::NotEnabled,
-            Comments::Silent,
-            Comments::NoLink,
-            Comments::OtherChannel,
-        ];
-        let words: std::collections::BTreeSet<_> = all.iter().map(Comments::words).collect();
-        assert_eq!(words.len(), all.len());
-        assert!(!words.contains(&None));
     }
 }

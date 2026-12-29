@@ -9,18 +9,12 @@ use serde::{Deserialize, Serialize};
 
 // None of these has `Debug`: they must not get into a log.
 
-/// `youtube.json`, and `youtube-read.json` with other permissions
+/// `youtube.json`, and with other permissions `youtube-read.json` and `youtube-comments.json`
 #[derive(Serialize, Deserialize)]
 pub struct Google {
     pub client_id: String,
     pub client_secret: String,
     pub refresh_token: String,
-}
-
-/// `youtube-key.json`: it opens only what everybody can see.
-#[derive(Deserialize)]
-pub struct Key {
-    pub key: String,
 }
 
 /// `instagram.json` and `facebook.json`

@@ -169,6 +169,8 @@ pub enum Purpose {
     Publish,
     /// Only the numbers of the videos.
     Read,
+    /// The comments and the answers to them.
+    Comment,
 }
 
 impl Purpose {
@@ -178,6 +180,7 @@ impl Purpose {
         match self {
             Self::Publish => "youtube",
             Self::Read => "statistics",
+            Self::Comment => "comments",
         }
     }
 }
@@ -197,8 +200,11 @@ pub struct Consent {
     pub address: String,
 }
 
+/// The address of the page with the numbers of all clips. That of a clip begins with `#/`.
+pub const OVERVIEW: &str = "#statistiky";
+
 /// What came of a try to connect YouTube. The server leads the person back to the page with its key
-/// in the address, as `?youtube=` or `?statistics=`; see [`Purpose::key`].
+/// in the address, as `?youtube=<key>`; the names are those of [`Purpose::key`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Returned {
     Connected,
@@ -291,38 +297,41 @@ impl Returned {
 }
 
 impl Returned {
-    /// The same about the login that only reads the numbers.
+    /// The same about any of the logins.
     #[must_use]
-    pub const fn words_of(self, purpose: Purpose) -> &'static str {
-        if matches!(purpose, Purpose::Publish) {
-            return self.words();
-        }
-        match self {
+    pub fn words_of(self, purpose: Purpose) -> String {
+        let (what, wanted, key) = match purpose {
+            Purpose::Publish => return self.words().into(),
+            Purpose::Read => ("Štatistiky", "obe povolenia", "Pripojiť štatistiky"),
+            Purpose::Comment => ("Komentáre", "povolenie", "Pripojiť komentáre"),
+        };
+        let why = match self {
             Self::Connected | Self::Already => {
-                "Štatistiky sú pripojené. Pri videu aj v prehľade je napísané, z ktorého kanála sa čítajú. Overte si, či je to ten správny."
-            }
-            Self::Denied => {
-                "Štatistiky nie sú pripojené: na stránke Google ste ich čítanie nepovolili. Môžete to skúsiť znova."
+                return format!(
+                    "{what} sú pripojené. Pri videu je napísané, ku ktorému kanálu. Overte si, či je to ten správny."
+                );
             }
             Self::NoTry => {
-                "Toto pripojenie už neplatí: trvalo dlhšie ako 15 minút, už sa použilo, začalo sa novšie alebo ho začal niekto iný. Ak štatistiky ešte nie sú pripojené, stlačte „Pripojiť štatistiky“ znova."
+                return format!(
+                    "Toto pripojenie už neplatí: trvalo dlhšie ako 15 minút, už sa použilo, začalo sa novšie alebo ho začal niekto iný. Ak ešte nie je hotové, stlačte „{key}“ znova."
+                );
             }
+            Self::Denied => "na stránke Google ste to nepovolili. Môžete to skúsiť znova.".into(),
             Self::TooMuch => {
-                "Štatistiky nie sú pripojené: povolenie by dovolilo viac než len čítať, preto sme ho neprijali. Skúste to znova."
+                "povolenie by dovolilo viac, než treba, preto sme ho neprijali. Skúste to znova.".into()
             }
             Self::TooLittle => {
-                "Štatistiky nie sú pripojené: chýba niektoré z povolení. Skúste to znova a na stránke Google zaškrtnite obe."
+                format!("niečo ste nepovolili. Skúste to znova a na stránke Google zaškrtnite {wanted}.")
             }
             Self::NoChannel => {
-                "Štatistiky nie sú pripojené: vybraný účet Google nemá na YouTube kanál. Skúste to znova a vyberte ten, ktorý kanál má."
+                "vybraný účet Google nemá na YouTube kanál. Skúste to znova a vyberte ten, ktorý kanál má.".into()
             }
-            Self::Failed => {
-                "Štatistiky nie sú pripojené: Google pripojenie nedokončil. Skúste to o chvíľu znova."
-            }
+            Self::Failed => "Google pripojenie nedokončil. Skúste to o chvíľu znova.".into(),
             Self::NotKept => {
-                "Štatistiky nie sú pripojené: prihlásenie sa na serveri nepodarilo uložiť. Musí sa na to pozrieť technik."
+                "prihlásenie sa na serveri nepodarilo uložiť. Musí sa na to pozrieť technik.".into()
             }
-        }
+        };
+        format!("{what} nie sú pripojené: {why}")
     }
 }
 
@@ -406,8 +415,10 @@ mod tests {
             // Only one that is connected is called so.
             assert_eq!(one.words().contains("nie je pripojený"), !one.is_good(), "{one:?}");
             assert_eq!(one.words_of(Purpose::Publish), one.words());
-            let told = one.words_of(Purpose::Read);
-            assert_eq!(told.contains("nie sú pripojené"), !one.is_good(), "{one:?}");
+            for purpose in [Purpose::Read, Purpose::Comment] {
+                let told = one.words_of(purpose);
+                assert_eq!(told.contains("sú pripojené."), one.is_good(), "{told}");
+            }
         }
         assert_eq!(Returned::from_key("else"), None);
     }

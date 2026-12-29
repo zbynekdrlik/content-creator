@@ -81,8 +81,10 @@ pub enum Mode {
     Off,
     /// The account has no channel.
     NoChannel,
-    /// The key does not count.
-    BadKey,
+    /// An answer to a comment gets a fault of the service, and is not out.
+    Broken,
+    /// The person has not allowed all that was asked for.
+    NotAll,
     /// There is nothing yet.
     Empty,
 }
@@ -140,7 +142,8 @@ impl Mode {
             "no-days" => Self::NoDays,
             "off" => Self::Off,
             "no-channel" => Self::NoChannel,
-            "bad-key" => Self::BadKey,
+            "broken" => Self::Broken,
+            "not-all" => Self::NotAll,
             "empty" => Self::Empty,
             _ => return None,
         })
@@ -175,6 +178,7 @@ struct Inner {
     modes: BTreeMap<String, Mode>,
     uploads: Vec<Upload>,
     published: Vec<Published>,
+    replies: Vec<Reply>,
     /// How often TikTok has given a new login.
     logins: usize,
     /// Every call, as "GET /graph/{node}".
@@ -197,9 +201,9 @@ pub const WIDE_LOGIN: &str = "fake-refresh-wide";
 /// The login that only reads YouTube, and its token.
 const READ_LOGIN: &str = "fake-refresh-read";
 const READ_TOKEN: &str = "fake-access-read";
-const READ_KEY: &str = "fake-key-for-comments";
-/// The same with the permission to publish.
-const READ_MORE: &str = "https://www.googleapis.com/auth/youtube.upload";
+/// The login for the comments, and its token.
+const COMMENT_LOGIN: &str = "fake-refresh-comments";
+const COMMENT_TOKEN: &str = "fake-access-comments";
 const YOUTUBE_READ: &str = "https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/yt-analytics.readonly";
 
 /// Its token.
@@ -238,12 +242,14 @@ pub fn connect_reading(folder: &FilePath) -> std::io::Result<()> {
     std::fs::write(folder.join("youtube-read.json"), app.to_string())
 }
 
-/// Writes the key for the comments.
+/// Writes the login for the comments.
 ///
 /// # Errors
 /// When the folder cannot be written.
-pub fn give_key(folder: &FilePath) -> std::io::Result<()> {
-    std::fs::write(folder.join("youtube-key.json"), json!({ "key": READ_KEY }).to_string())
+pub fn connect_comments(folder: &FilePath) -> std::io::Result<()> {
+    let app =
+        json!({ "client_id": APP, "client_secret": APP_WORD, "refresh_token": COMMENT_LOGIN });
+    std::fs::write(folder.join("youtube-comments.json"), app.to_string())
 }
 
 /// A file that begins like an MP4 of so many seconds and goes on with bytes that show when a part
@@ -320,6 +326,12 @@ impl Fake {
         self.inner().published.clone()
     }
 
+    /// The answers to comments that are out.
+    #[must_use]
+    pub fn replies(&self) -> Vec<Reply> {
+        self.inner().replies.clone()
+    }
+
     async fn mode(&self, service: &str) -> Mode {
         let mode = self.inner().modes.get(service).copied().unwrap_or_default();
         if matches!(mode, Mode::Slow | Mode::SlowTooMuch) {
@@ -372,7 +384,8 @@ impl Fake {
             .route("/youtube/session/{id}", put(youtube_bytes))
             .route("/youtube-data/youtube/v3/channels", get(youtube_channel))
             .route("/youtube-data/youtube/v3/videos", get(youtube_now))
-            .route("/youtube-data/youtube/v3/commentThreads", get(youtube_comments))
+            .route("/youtube-data/youtube/v3/commentThreads", get(youtube_threads))
+            .route("/youtube-data/youtube/v3/comments", get(youtube_replies).post(youtube_reply))
             .route("/youtube-analytics/v2/reports", get(youtube_days))
             .route("/graph/{node}/media", post(instagram_begin))
             .route("/graph/{node}/media_publish", post(instagram_publish))
@@ -387,6 +400,7 @@ impl Fake {
             .fallback(unknown)
             .route_layer(from_fn_with_state(self.clone(), record))
             .route("/fake/published", get(told))
+            .route("/fake/replies", get(told_replies))
             .route("/fake/{service}/{mode}", post(told_to))
             .layer(DefaultBodyLimit::disable())
             .with_state(self)
@@ -425,6 +439,11 @@ async fn told(State(fake): State<Fake>) -> Json<Value> {
     Json(fake.published().into_iter().map(one).collect())
 }
 
+async fn told_replies(State(fake): State<Fake>) -> Json<Value> {
+    let one = |reply: Reply| json!({ "parent": reply.parent, "text": reply.text });
+    Json(fake.replies().into_iter().map(one).collect())
+}
+
 type Fields = Form<BTreeMap<String, String>>;
 
 fn is_refresh(form: &BTreeMap<String, String>, key: &str) -> bool {
@@ -443,7 +462,7 @@ async fn google_consent(
         && get("response_type") == "code"
         && get("code_challenge_method") == "S256"
         && get("access_type") == "offline"
-        && [YOUTUBE_UPLOAD, YOUTUBE_READ].contains(&get("scope"));
+        && [YOUTUBE_UPLOAD, YOUTUBE_READ, YOUTUBE_MORE].contains(&get("scope"));
     if !is_right {
         return StatusCode::BAD_REQUEST.into_response();
     }
@@ -466,10 +485,10 @@ fn google_code(fake: &Fake, form: &BTreeMap<String, String>) -> Response {
     if !is_right {
         return refusal(StatusCode::BAD_REQUEST, json!({ "error": "invalid_grant" }));
     }
-    let (access, refresh) = if scope.is_some_and(|scope| scope == YOUTUBE_READ) {
-        (READ_TOKEN, READ_LOGIN.to_owned())
-    } else {
-        (TOKEN, login(0))
+    let (access, refresh) = match scope.as_deref() {
+        Some(YOUTUBE_READ) => (READ_TOKEN, READ_LOGIN.to_owned()),
+        Some(YOUTUBE_MORE) => (COMMENT_TOKEN, COMMENT_LOGIN.to_owned()),
+        _ => (TOKEN, login(0)),
     };
     Json(json!({ "access_token": access, "refresh_token": refresh, "expires_in": 3599 }))
         .into_response()
@@ -477,14 +496,24 @@ fn google_code(fake: &Fake, form: &BTreeMap<String, String>) -> Response {
 
 const YOUTUBE_UPLOAD: &str = "https://www.googleapis.com/auth/youtube.upload";
 
+/// Of a login that does not publish: how it is called here, and what it may do.
+fn own(token: &str) -> Option<(&'static str, &'static str)> {
+    match token {
+        READ_TOKEN => Some(("youtube-read", YOUTUBE_READ)),
+        COMMENT_TOKEN => Some(("youtube-comments", YOUTUBE_MORE)),
+        _ => None,
+    }
+}
+
 async fn google_told(State(fake): State<Fake>, Form(form): Fields) -> Response {
     let token = form.get("access_token").map(String::as_str).unwrap_or_default();
-    if token == READ_TOKEN {
-        let scope = match fake.mode("youtube-read").await {
+    if let Some((service, scopes)) = own(token) {
+        let scope = match fake.mode(service).await {
             Mode::NoScopes => return Json(json!({ "expires_in": "3568" })).into_response(),
-            Mode::TooMuch => [YOUTUBE_READ, READ_MORE].join(" "),
-            Mode::Partly => YOUTUBE_READ.split(' ').next().unwrap_or_default().into(),
-            _ => YOUTUBE_READ.into(),
+            Mode::TooMuch => format!("{scopes} https://www.googleapis.com/auth/youtube"),
+            // The person has let us do only a part of it.
+            Mode::NotAll => "https://www.googleapis.com/auth/youtube.readonly".into(),
+            _ => scopes.into(),
         };
         return Json(json!({ "scope": scope, "expires_in": "3568" })).into_response();
     }
@@ -533,13 +562,17 @@ async fn google_login(State(fake): State<Fake>, Form(form): Fields) -> Response 
     if form.get("grant_type").is_some_and(|grant| grant == "authorization_code") {
         return google_code(&fake, &form);
     }
-    if form.get("refresh_token").is_some_and(|token| token == READ_LOGIN) {
-        let is_out = fake.mode("youtube-read").await == Mode::LoggedOut;
-        if is_out || !is_refresh(&form, "client_id") {
+    let of = match form.get("refresh_token").map(String::as_str) {
+        Some(READ_LOGIN) => Some(("youtube-read", READ_TOKEN)),
+        Some(COMMENT_LOGIN) => Some(("youtube-comments", COMMENT_TOKEN)),
+        _ => None,
+    };
+    if let Some((service, token)) = of {
+        if fake.mode(service).await == Mode::LoggedOut || !is_refresh(&form, "client_id") {
             let told = json!({ "error": "invalid_grant", "about": form });
             return refusal(StatusCode::BAD_REQUEST, told);
         }
-        return Json(json!({ "access_token": READ_TOKEN, "expires_in": 3599 })).into_response();
+        return Json(json!({ "access_token": token, "expires_in": 3599 })).into_response();
     }
     let is_wide = form.get("refresh_token").is_some_and(|token| token == WIDE_LOGIN);
     let is_known = is_wide || form.get("refresh_token").is_some_and(|token| *token == login(0));
@@ -672,9 +705,14 @@ async fn youtube_channel(
     Query(query): Asked,
     headers: HeaderMap,
 ) -> Response {
-    let mode = match reads(&fake, &headers).await {
-        Ok(mode) => mode,
-        Err(refusal) => return refusal,
+    let is_for_comments = text_of(&headers, "authorization").ends_with(COMMENT_TOKEN);
+    let mode = if is_for_comments {
+        fake.mode("youtube-comments").await
+    } else {
+        match reads(&fake, &headers).await {
+            Ok(mode) => mode,
+            Err(refusal) => return refusal,
+        }
     };
     let is = |key: &str, value: &str| query.get(key).is_some_and(|given| given == value);
     if !is("mine", "true") || !is("part", "snippet") {
@@ -769,46 +807,164 @@ async fn youtube_days(
     Json(json!({ "columnHeaders": heads, "rows": rows })).into_response()
 }
 
-/// One comment with markup in it and one with an answer. Nobody has written them.
-async fn youtube_comments(
+/// An answer of ours that is out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reply {
+    /// The comment that it answers.
+    pub parent: String,
+    pub text: String,
+}
+
+/// The behaviour of what works with comments, or the refusal of a question that is not allowed.
+async fn comments(fake: &Fake, headers: &HeaderMap) -> Result<Mode, Response> {
+    if text_of(headers, "authorization") != format!("Bearer {COMMENT_TOKEN}") {
+        return Err(youtube_error(StatusCode::UNAUTHORIZED, "authError"));
+    }
+    match fake.mode("youtube-comments").await {
+        Mode::Quota => Err(youtube_error(StatusCode::FORBIDDEN, "quotaExceeded")),
+        Mode::Off => Err(youtube_error(StatusCode::FORBIDDEN, "commentsDisabled")),
+        Mode::Lost => Err(hang_up()),
+        mode => Ok(mode),
+    }
+}
+
+fn comment(id: &str, channel: &str, who: &str, text: &str, likes: usize) -> Value {
+    json!({ "id": id, "snippet": { "authorDisplayName": who, "textDisplay": text,
+        "authorChannelId": { "value": channel }, "likeCount": likes,
+        "publishedAt": format!("{}T17:05:{likes:02}Z", days_ago(2)) } })
+}
+
+/// The answers to a comment. The second comment has three from the beginning.
+fn replies(fake: &Fake, parent: &str) -> Vec<Value> {
+    let old = if parent.starts_with("Ug-two-") { 3 } else { 0 };
+    let old = (0..old).map(|n| {
+        comment(
+            &format!("{parent}.old{n}"),
+            "channel-tri",
+            "@divak-tri",
+            &format!("Je na kanáli {n}."),
+            n,
+        )
+    });
+    let ours = fake.replies().into_iter().enumerate().filter(|(_, reply)| reply.parent == parent);
+    let ours = ours.map(|(n, reply)| {
+        let mut one = comment(
+            &format!("{parent}.ours{n}"),
+            "channel-ours",
+            "@skusobny-kanal",
+            &reply.text,
+            0,
+        );
+        one["snippet"]["publishedAt"] = json!(Timestamp::now().to_string());
+        one
+    });
+    old.chain(ours).collect()
+}
+
+/// A comment with two lines, and one with markup in it. Nobody has written them.
+fn thread(fake: &Fake, mode: Mode, id: &str) -> Option<Value> {
+    let (kind, video) = id.rsplit_once('-')?;
+    let first = match kind {
+        "Ug-one" => comment(id, "channel-jeden", "@divak-jeden", "Toto mi pomohlo.\nĎakujem!", 3),
+        "Ug-two" => {
+            let text = "<b>Kde</b> nájdem <img src=x> celé video?";
+            comment(id, "channel-dva", "@divak-dva", text, 0)
+        }
+        _ => return None,
+    };
+    if !is_out(fake, video) {
+        return None;
+    }
+    let mut all = replies(fake, id);
+    let count = all.len();
+    all.truncate(1);
+    let channel = if mode == Mode::OtherChannel { "channel-other" } else { "channel-ours" };
+    Some(json!({ "id": id,
+        "snippet": { "channelId": channel, "videoId": video, "topLevelComment": first,
+            "canReply": mode != Mode::Partly, "totalReplyCount": count },
+        "replies": { "comments": all } }))
+}
+
+async fn youtube_threads(
     State(fake): State<Fake>,
     Query(query): Asked,
     headers: HeaderMap,
 ) -> Response {
-    let mode = fake.mode("youtube-comments").await;
-    if text_of(&headers, "x-goog-api-key") != READ_KEY || mode == Mode::BadKey {
-        let details = json!([{ "reason": "API_KEY_INVALID" }]);
-        let error = json!({ "code": 400, "errors": [{ "reason": "badRequest" }],
-            "details": details, "message": text_of(&headers, "x-goog-api-key") });
-        return refusal(StatusCode::BAD_REQUEST, json!({ "error": error }));
-    }
+    let mode = match comments(&fake, &headers).await {
+        Ok(mode) => mode,
+        Err(refusal) => return refusal,
+    };
     let get = |key: &str| query.get(key).map(String::as_str).unwrap_or_default();
+    if let Some(id) = query.get("id") {
+        let one: Vec<Value> = thread(&fake, mode, id).into_iter().collect();
+        return Json(json!({ "items": one })).into_response();
+    }
     if get("part") != "snippet,replies" || get("textFormat") != "plainText" {
         return youtube_error(StatusCode::BAD_REQUEST, "invalidParameter");
     }
-    match mode {
-        Mode::Quota => return youtube_error(StatusCode::FORBIDDEN, "quotaExceeded"),
-        Mode::Off => return youtube_error(StatusCode::FORBIDDEN, "commentsDisabled"),
-        Mode::Lost => return hang_up(),
-        Mode::Empty => return Json(json!({ "items": [] })).into_response(),
-        _ if !is_out(&fake, get("videoId")) => {
-            return youtube_error(StatusCode::NOT_FOUND, "videoNotFound");
-        }
-        _ => {}
+    let video = get("videoId");
+    if !is_out(&fake, video) || mode == Mode::Missing {
+        return youtube_error(StatusCode::NOT_FOUND, "videoNotFound");
     }
-    let comment = |id: &str, who: &str, text: &str, likes: u32| {
-        json!({ "id": id, "snippet": { "authorDisplayName": who, "textDisplay": text,
-            "likeCount": likes, "publishedAt": format!("{}T17:05:00Z", days_ago(2)) } })
+    let all = if mode == Mode::Empty { Vec::new() } else { vec!["Ug-one", "Ug-two"] };
+    let all = all.iter().filter_map(|kind| thread(&fake, mode, &format!("{kind}-{video}")));
+    Json(json!({ "items": all.collect::<Vec<_>>() })).into_response()
+}
+
+/// Two on a page.
+async fn youtube_replies(
+    State(fake): State<Fake>,
+    Query(query): Asked,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(refusal) = comments(&fake, &headers).await {
+        return refusal;
+    }
+    let get = |key: &str| query.get(key).map(String::as_str).unwrap_or_default();
+    if get("part") != "snippet" || get("textFormat") != "plainText" || get("parentId").is_empty() {
+        return youtube_error(StatusCode::BAD_REQUEST, "invalidParameter");
+    }
+    let from: usize = get("pageToken").parse().unwrap_or(0);
+    let all = replies(&fake, get("parentId"));
+    let mut told = json!({ "items": all.iter().skip(from).take(2).collect::<Vec<_>>() });
+    if all.len() > from + 2 {
+        told["nextPageToken"] = json!((from + 2).to_string());
+    }
+    Json(told).into_response()
+}
+
+async fn youtube_reply(
+    State(fake): State<Fake>,
+    Query(query): Asked,
+    headers: HeaderMap,
+    Json(about): Json<Value>,
+) -> Response {
+    let mode = match comments(&fake, &headers).await {
+        Ok(mode) => mode,
+        Err(refusal) => return refusal,
     };
-    let first = comment("Ug-one", "@divak-jeden", "Toto mi pomohlo.\nĎakujem!", 3);
-    let second = comment("Ug-two", "@divak-dva", "<b>Kde</b> nájdem <img src=x> celé video?", 0);
-    let answer = comment("Ug-two.answer", "@divak-tri", "Je na kanáli.", 1);
-    Json(json!({ "items": [
-        { "snippet": { "topLevelComment": first, "totalReplyCount": 0 } },
-        { "snippet": { "topLevelComment": second, "totalReplyCount": 1 },
-            "replies": { "comments": [answer] } },
-    ] }))
-    .into_response()
+    let about = &about["snippet"];
+    let text = |name: &str| about[name].as_str().unwrap_or_default().to_owned();
+    let (parent, text) = (text("parentId"), text("textOriginal"));
+    if query.get("part").is_none_or(|part| part != "snippet") || text.is_empty() {
+        return youtube_error(StatusCode::BAD_REQUEST, "commentTextRequired");
+    }
+    if mode == Mode::Refuse {
+        let error = json!({ "code": 403, "message": text, "errors": [{ "reason": "forbidden" }] });
+        return refusal(StatusCode::FORBIDDEN, json!({ "error": error }));
+    }
+    if mode == Mode::Broken {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    if thread(&fake, mode, &parent).is_none() {
+        return youtube_error(StatusCode::NOT_FOUND, "parentCommentNotFound");
+    }
+    fake.inner().replies.push(Reply { parent: parent.clone(), text });
+    match mode {
+        Mode::LostButTold => hang_up(),
+        Mode::ErrorButOut => youtube_error(StatusCode::INTERNAL_SERVER_ERROR, "backendError"),
+        _ => Json(json!({ "id": format!("{parent}.new"), "snippet": about })).into_response(),
+    }
 }
 
 fn graph_error(code: i32, message: &str) -> Response {

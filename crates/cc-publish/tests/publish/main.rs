@@ -1,5 +1,6 @@
 //! The clients against `cc-fake`. `Settings::all_at` leaves no address of a real service.
 
+mod comments;
 mod reading;
 
 use std::collections::BTreeSet;

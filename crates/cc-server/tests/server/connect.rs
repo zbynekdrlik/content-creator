@@ -54,7 +54,7 @@ async fn begin(rig: &Rig) -> (StatusCode, Value) {
 }
 
 /// Begins a try and says yes, or no, at Google. The path is where the browser is sent then.
-async fn at_google(told: Value) -> String {
+pub async fn at_google(told: Value) -> String {
     let consent: api::Consent = serde_json::from_value(told).unwrap();
     let answer = browser().get(consent.address).send().await.unwrap();
     assert_eq!(answer.status(), StatusCode::FOUND);
@@ -64,10 +64,10 @@ async fn at_google(told: Value) -> String {
     path.into()
 }
 
-struct Came {
+pub struct Came {
     status: StatusCode,
     headers: HeaderMap,
-    to: String,
+    pub to: String,
 }
 
 impl Came {
@@ -86,7 +86,7 @@ impl Came {
     }
 }
 
-async fn come_back(rig: &Rig, path: &str, token: Option<&str>) -> Came {
+pub async fn come_back(rig: &Rig, path: &str, token: Option<&str>) -> Came {
     let mut request = browser().get(format!("{}{path}", rig.base));
     if let Some(token) = token {
         request = request.header("Cf-Access-Jwt-Assertion", token);

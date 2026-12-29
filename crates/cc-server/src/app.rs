@@ -1,3 +1,6 @@
+mod statistics;
+mod talk;
+
 use std::collections::BTreeMap;
 use std::path::Path as FilePath;
 use std::sync::Arc;
@@ -11,7 +14,7 @@ use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post, put};
 use axum::{Extension, Json, Router};
-use cc_core::api::{Connection, Returned};
+use cc_core::api::{Connection, Purpose, Returned};
 use cc_core::{
     NoteState, Service, State as PostState, Text, answer_problem, api, problems, sent_problem,
 };
@@ -26,6 +29,7 @@ use crate::clips::Found;
 use crate::connect::{Back, Tries};
 use crate::store::{Attempt, Looked, Of};
 use crate::{Audit, Clips, Door, Store};
+use statistics::Board;
 
 /// Something is said on a quiet connection, or Cloudflare ends it after 100 seconds.
 const QUIET: Duration = Duration::from_secs(30);
@@ -53,6 +57,7 @@ struct Inner {
     tries: Tries,
     look_after: Duration,
     asks: Asks,
+    board: Board,
     /// The slug of a clip that has changed.
     changed: broadcast::Sender<String>,
 }
@@ -123,6 +128,7 @@ impl App {
             tries: Tries::default(),
             look_after,
             asks: Asks::default(),
+            board: Board::default(),
             changed: broadcast::Sender::new(64),
         };
         Self(Arc::new(inner))
@@ -254,6 +260,10 @@ impl App {
             .route("/api/clips/{slug}", get(clip))
             .route("/api/clips/{slug}/video", get(video))
             .route("/api/clips/{slug}/notes", post(send_note))
+            .route("/api/clips/{slug}/statistics", get(statistics::of_clip))
+            .route("/api/clips/{slug}/comments", get(talk::comments))
+            .route("/api/clips/{slug}/comments/reply", post(talk::reply))
+            .route("/api/statistics", get(statistics::of_all))
             .route("/api/clips/{slug}/{service}", put(save))
             .route("/api/clips/{slug}/{service}/publish", post(press))
             .route("/api/clips/{slug}/{service}/looked", post(looked))
@@ -629,10 +639,10 @@ async fn press(
 async fn connect(
     State(app): State<App>,
     Extension(Who(who)): Extension<Who>,
-    Json(api::Connect { clip }): Json<api::Connect>,
+    Json(api::Connect { clip, purpose }): Json<api::Connect>,
 ) -> Answer<api::Consent> {
     let Some(address) = &app.0.address else { return Err(api::Error::NotConnected.into()) };
-    let login = app.0.services.begin_connect(format!("{address}{BACK}")).await;
+    let login = app.0.services.begin_connect(purpose, format!("{address}{BACK}")).await;
     let login = login.map_err(|error| match error {
         NotConnected::Already => api::Error::AlreadyConnected,
         error => {
@@ -646,7 +656,7 @@ async fn connect(
     })?;
     let clip = app.0.clips.find(&clip).map(|found| found.slug);
     app.0.tries.begin(&who, login, clip);
-    tracing::info!(who, "a try to connect YouTube has begun");
+    tracing::info!(who, ?purpose, "a try to connect YouTube has begun");
     Ok(Json(api::Consent { address }))
 }
 
@@ -660,8 +670,9 @@ async fn come_back(
     let back = back.map(|Query(back)| back).unwrap_or_default();
     let Some(one) = app.0.tries.take(&who, &back.state) else {
         tracing::warn!(who, "an answer of Google that belongs to no try of this person");
-        return lead_on(&page_after(Returned::NoTry, ""));
+        return lead_on(&page_after(Purpose::Publish, Returned::NoTry, ""));
     };
+    let purpose = one.login.purpose();
     let clip = one.clip.unwrap_or_default();
     // In a task of its own: a code counts once, so it goes on when the browser is gone.
     let finish = tokio::spawn(async move {
@@ -675,8 +686,11 @@ async fn come_back(
             }
         };
         match result {
-            Ok(()) => tracing::info!(who, "YouTube is connected"),
-            Err(ref error) => tracing::warn!(who, ?error, "YouTube is not connected"),
+            Ok(()) => tracing::info!(who, ?purpose, "YouTube is connected"),
+            Err(ref error) => tracing::warn!(who, ?purpose, ?error, "YouTube is not connected"),
+        }
+        if result.is_ok() && purpose == Purpose::Read {
+            tokio::spawn(app.clone().read_numbers(None, None));
         }
         // The open pages show it, whichever clip they are at.
         app.tell("");
@@ -687,6 +701,7 @@ async fn come_back(
             Err(NotConnected::Login(trouble)) => match trouble.why {
                 Why::TooMuch => Returned::TooMuch,
                 Why::TooLittle => Returned::TooLittle,
+                Why::NoChannel => Returned::NoChannel,
                 _ => Returned::Failed,
             },
         }
@@ -695,12 +710,16 @@ async fn come_back(
         tracing::error!(%error, "connecting YouTube");
         Returned::Failed
     });
-    lead_on(&page_after(returned, &clip))
+    lead_on(&page_after(purpose, returned, &clip))
 }
 
-/// The page at a clip, or at the list without one.
-fn page_after(returned: Returned, clip: &str) -> String {
-    format!("/?youtube={}#/{clip}", returned.key())
+/// The page at a clip. Without one it is the list, or the overview of the numbers.
+fn page_after(purpose: Purpose, returned: Returned, clip: &str) -> String {
+    let place = match purpose {
+        Purpose::Read if clip.is_empty() => api::OVERVIEW.to_owned(),
+        _ => format!("#/{clip}"),
+    };
+    format!("/?{}={}{place}", purpose.key(), returned.key())
 }
 
 async fn looked(
