@@ -547,6 +547,25 @@ async fn google_told(State(fake): State<Fake>, Form(form): Fields) -> Response {
 }
 
 /// Instagram and Facebook have the same token here, so it may what both need, by their modes.
+const GRANTED_BY_META: [&str; 16] = [
+    "instagram_basic",
+    "instagram_branded_content_ads_brand",
+    "instagram_branded_content_brand",
+    "instagram_content_publish",
+    "instagram_manage_comments",
+    "instagram_manage_insights",
+    "instagram_manage_messages",
+    "instagram_shopping_tag_products",
+    "pages_manage_engagement",
+    "pages_manage_metadata",
+    "pages_manage_posts",
+    "pages_read_engagement",
+    "pages_read_user_content",
+    "pages_show_list",
+    "public_profile",
+    "read_insights",
+];
+
 async fn meta_told(
     State(fake): State<Fake>,
     Query(query): Query<BTreeMap<String, String>>,
@@ -559,11 +578,9 @@ async fn meta_told(
     let Some(service) = query.get("input_token").and_then(|token| token.strip_prefix(TOKEN)) else {
         return graph_error(100, "no such token");
     };
-    let (service, mut scopes) = if service == "-facebook" {
-        ("facebook", vec!["pages_show_list", "pages_read_engagement", "pages_manage_posts"])
-    } else {
-        ("instagram", vec!["instagram_basic", "instagram_content_publish", "public_profile"])
-    };
+    // One login of a system user for both, with what the real one had on 29.12.2026.
+    let service = if service == "-facebook" { "facebook" } else { "instagram" };
+    let mut scopes = GRANTED_BY_META.to_vec();
     let mode = fake.mode(service).await;
     if mode.is_too_much() {
         scopes.push("instagram_manage_contents");
