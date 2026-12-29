@@ -10,6 +10,7 @@ repository.workspace = true
 axum.workspace = true
 cc-core.workspace = true
 cc-publish.workspace = true
+jiff = { workspace = true, features = ["tzdb-bundle-always"] }
 jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
 reqwest.workspace = true
 rusqlite = { version = "0.44", features = ["bundled"] }

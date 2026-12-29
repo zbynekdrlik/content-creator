@@ -4,9 +4,11 @@
 //! another press is harmless. How that can be said is in the module `proof`, and nowhere else.
 //!
 //! There is no call that deletes or changes anything at a service, and a test holds the list of all
-//! calls that there are.
+//! calls that there are. What reads the numbers and what answers
+//! comments are in `reading` and `comments`, each with a login and a list of its own.
 
 mod accounts;
+mod comments;
 mod facebook;
 mod google_login;
 mod http;
@@ -14,7 +16,9 @@ mod instagram;
 mod meta;
 mod permissions;
 mod proof;
+mod reading;
 mod secrets;
+mod session;
 mod tiktok;
 mod video;
 mod youtube;
@@ -24,15 +28,19 @@ use std::path::PathBuf;
 use std::sync::PoisonError;
 use std::time::{Duration, SystemTime};
 
-use cc_core::api::{Connection, Visibility};
+use cc_core::api::{Connection, Purpose, Visibility};
 use cc_core::{Service, Text};
 use tokio::sync::Mutex;
 
 use accounts::Accounts;
+pub use comments::{Commenting, LONGEST_REPLY};
 pub use google_login::GoogleLogin;
 use proof::{Before, NotOut};
 pub use proof::{Failure, Trouble, Why};
+pub use reading::{Read, ReadVideo, Reading};
 use secrets::Secrets;
+use session::OwnLogin;
+pub use session::{Grant, NoAnswer};
 pub use video::{Video, Videos};
 
 /// The clip is out.
@@ -186,6 +194,9 @@ fn untouched(video: &Video) -> Result<(), Trouble> {
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub youtube: String,
+    /// Where YouTube is only read.
+    pub youtube_data: String,
+    pub youtube_analytics: String,
     pub google_consent: String,
     pub google_login: String,
     /// Of Instagram and Facebook.
@@ -208,6 +219,10 @@ impl Settings {
         Self {
             // https://developers.google.com/youtube/v3/guides/using_resumable_upload_protocol
             youtube: "https://www.googleapis.com".into(),
+            // https://developers.google.com/youtube/v3/docs/videos/list
+            youtube_data: "https://youtube.googleapis.com".into(),
+            // https://developers.google.com/youtube/analytics/reference/reports/query
+            youtube_analytics: "https://youtubeanalytics.googleapis.com".into(),
             // https://developers.google.com/identity/protocols/oauth2/native-app
             google_consent: "https://accounts.google.com/o/oauth2/v2/auth".into(),
             google_login: "https://oauth2.googleapis.com".into(),
@@ -230,6 +245,8 @@ impl Settings {
     pub fn all_at(base: &str) -> Self {
         Self {
             youtube: format!("{base}/youtube"),
+            youtube_data: format!("{base}/youtube-data"),
+            youtube_analytics: format!("{base}/youtube-analytics"),
             google_consent: format!("{base}/google/consent"),
             google_login: format!("{base}/google"),
             graph: format!("{base}/graph"),
@@ -266,6 +283,10 @@ pub struct Services {
     refused: std::sync::Mutex<BTreeMap<Service, (Option<SystemTime>, Why)>>,
     /// The logins that do not count any more at the service itself, the same way.
     over: std::sync::Mutex<BTreeMap<Service, SystemTime>>,
+    /// The numbers of what is out, with a login of its own that only reads.
+    pub reading: Reading,
+    /// The comments and our answers, with a login of its own too.
+    pub commenting: Commenting,
 }
 
 /// Makes the client of a service from its login and runs `$run` with it.
@@ -304,10 +325,15 @@ impl Services {
     /// # Errors
     /// When this computer cannot make an HTTPS connection at all.
     pub fn new(accounts: Option<PathBuf>, settings: Settings) -> Result<Self, reqwest::Error> {
+        let http = client()?;
+        let own =
+            |purpose| OwnLogin::new(purpose, accounts.clone(), settings.clone(), http.clone());
         Ok(Self {
+            reading: Reading(own(Purpose::Read)),
+            commenting: Commenting(own(Purpose::Comment)),
             accounts: Accounts::new(accounts),
             settings,
-            http: client()?,
+            http,
             busy: Default::default(),
             refused: Default::default(),
             over: Default::default(),
@@ -354,11 +380,27 @@ impl Services {
             && !self.is_free(service)
     }
 
+    /// The login that is not for publishing.
+    const fn own(&self, purpose: Purpose) -> Option<&OwnLogin> {
+        match purpose {
+            Purpose::Publish => None,
+            Purpose::Read => Some(&self.reading.0),
+            Purpose::Comment => Some(&self.commenting.0),
+        }
+    }
+
     /// One try to connect YouTube; `redirect` is where Google sends the person afterwards.
     ///
     /// # Errors
     /// When the account works, or there is no application at Google.
-    pub async fn begin_connect(&self, redirect: String) -> Result<GoogleLogin, NotConnected> {
+    pub async fn begin_connect(
+        &self,
+        purpose: Purpose,
+        redirect: String,
+    ) -> Result<GoogleLogin, NotConnected> {
+        if let Some(own) = self.own(purpose) {
+            return own.begin_connect(redirect);
+        }
         let _alone = self.alone_to_connect().await?;
         let folder = self.accounts.folder().unwrap_or(std::path::Path::new(""));
         GoogleLogin::new(folder, redirect, self.settings.clone())
@@ -376,6 +418,9 @@ impl Services {
         state: &str,
         code: &str,
     ) -> Result<(), NotConnected> {
+        if let Some(own) = self.own(login.purpose()) {
+            return own.connect(login, state, code).await;
+        }
         let _alone = self.alone_to_connect().await?;
         let written = self.accounts.written(Service::Youtube);
         let account = login.obtain(state, code).await.map_err(NotConnected::Login)?;

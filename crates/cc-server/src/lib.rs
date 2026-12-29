@@ -14,4 +14,4 @@ pub use app::App;
 pub use clips::Clips;
 pub use config::Config;
 pub use connect::connect_youtube;
-pub use store::{Audit, Store};
+pub use store::{Audit, Count, Store};

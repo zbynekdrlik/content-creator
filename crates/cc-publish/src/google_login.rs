@@ -12,20 +12,31 @@ use aws_lc_rs::constant_time::verify_slices_are_equal;
 use aws_lc_rs::digest::{SHA256, digest};
 use base64::Engine as _;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
-use cc_core::Service;
+use cc_core::api::Purpose;
 use serde_json::Value;
 
 use crate::accounts::{Accounts, Google};
 use crate::http::{SHORT, send};
+use crate::permissions::Permissions;
 use crate::proof::{Trouble, Why};
 use crate::secrets::Secrets;
-use crate::{Settings, Tools, client, permissions, youtube};
+use crate::{Settings, Tools, client, permissions, session, youtube};
 
 /// The application at Google, as Google gives it for download.
 const CLIENT: &str = "youtube-client.json";
 
+/// The file of a login and what it may do. Each has its own, and none does the work of another.
+pub const fn of(purpose: Purpose) -> (&'static str, &'static Permissions) {
+    match purpose {
+        Purpose::Publish => ("youtube.json", &permissions::YOUTUBE),
+        Purpose::Read => ("youtube-read.json", &permissions::YOUTUBE_READ),
+        Purpose::Comment => ("youtube-comments.json", &permissions::YOUTUBE_COMMENTS),
+    }
+}
+
 /// One try to connect.
 pub struct GoogleLogin {
+    purpose: Purpose,
     settings: Settings,
     accounts: PathBuf,
     client_id: String,
@@ -64,8 +75,18 @@ impl GoogleLogin {
     /// # Errors
     /// When `youtube-client.json` is not in the folder with the logins.
     pub fn new(accounts: &Path, redirect: String, settings: Settings) -> Result<Self, String> {
+        Self::with(Purpose::Publish, accounts, redirect, settings)
+    }
+
+    pub(crate) fn with(
+        purpose: Purpose,
+        accounts: &Path,
+        redirect: String,
+        settings: Settings,
+    ) -> Result<Self, String> {
         let (client_id, client_secret) = application(accounts)?;
         Ok(Self {
+            purpose,
             client_id,
             client_secret,
             accounts: accounts.into(),
@@ -76,6 +97,11 @@ impl GoogleLogin {
         })
     }
 
+    #[must_use]
+    pub const fn purpose(&self) -> Purpose {
+        self.purpose
+    }
+
     /// The page of Google where the person says yes.
     ///
     /// # Errors
@@ -83,13 +109,14 @@ impl GoogleLogin {
     pub fn address(&self) -> Result<String, String> {
         let challenge = digest(&SHA256, self.verifier.as_bytes());
         let challenge = BASE64_URL_SAFE_NO_PAD.encode(challenge);
+        let scope = of(self.purpose).1.needed.join(" ");
         let query = [
             ("client_id", &*self.client_id),
             ("redirect_uri", &self.redirect),
             ("response_type", "code"),
-            // This one and no other. `include_granted_scopes` is left out, so an older yes to more
+            // These and no other. `include_granted_scopes` is left out, so an older yes to more
             // is not added.
-            ("scope", permissions::YOUTUBE.needed[0]),
+            ("scope", &scope),
             ("code_challenge", &challenge),
             ("code_challenge_method", "S256"),
             ("state", &self.state),
@@ -120,7 +147,7 @@ impl GoogleLogin {
             _ => trouble.answer,
         })?;
         let accounts = Accounts::new(Some(self.accounts.clone()));
-        accounts.keep(Service::Youtube, &account).map_err(|error| error.to_string())
+        accounts.keep_file(of(self.purpose).0, &account).map_err(|error| error.to_string())
     }
 
     /// The login for `code`, when it may do what it should and nothing more. The trouble has no
@@ -153,7 +180,11 @@ impl GoogleLogin {
         secrets.add(access);
         secrets.add(refresh);
         let tools = Tools { http: &http, settings: &self.settings, secrets: &secrets };
-        youtube::check(tools, access).await.map_err(|trouble| trouble.cleaned(&secrets))?;
+        let checked = match self.purpose {
+            Purpose::Publish => youtube::check(tools, access).await,
+            purpose => session::check(tools, access, of(purpose).1).await,
+        };
+        checked.map_err(|trouble| trouble.cleaned(&secrets))?;
         Ok(Google {
             client_id: self.client_id.clone(),
             client_secret: self.client_secret.clone(),

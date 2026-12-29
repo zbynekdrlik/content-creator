@@ -1,5 +1,6 @@
 use std::path::Path;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use cc_publish::Services;
 use cc_server::notes::{self, End};
@@ -7,6 +8,9 @@ use cc_server::{App, Clips, Config, Store, connect_youtube};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing_subscriber::EnvFilter;
+
+/// So often the numbers of the videos are read when nobody looks at them.
+const READ_EVERY: Duration = Duration::from_hours(6);
 
 const USAGE: &str = "cc-server                      the page, set by environment variables
 cc-server connect-youtube [--port <port>] [--redirect <https address that leads to it>]
@@ -77,6 +81,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         config.look_after,
     );
     app.begin()?;
+    app.begin_reading(READ_EVERY);
     // The store holds the lock of the folder, so the socket there is ours.
     let socket = notes::listen(&config.data);
     if let Err(error) = &socket {

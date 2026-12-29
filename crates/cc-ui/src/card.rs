@@ -1,14 +1,14 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
 
-use cc_core::api::{self, Connection, Visibility};
+use cc_core::api::{self, Connection, Purpose, Visibility};
 use cc_core::{Service, State, Text, account_name, counts, problems};
-use gloo_timers::future::TimeoutFuture;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use wasm_bindgen_futures::JsFuture;
 
+use crate::connect::ConnectKey;
+use crate::early::until;
 use crate::{Told, server, words};
 
 /// A text in the hands of a person: what it began from, and what is written now.
@@ -31,6 +31,11 @@ pub struct Unsaved {
 impl Unsaved {
     pub fn new() -> Self {
         Self { drafts: Arc::default(), all: RwSignal::new(HashSet::new()) }
+    }
+
+    pub fn is_any(&self) -> Memo<bool> {
+        let all = self.all;
+        Memo::new(move |_| all.with(|all| !all.is_empty()))
     }
 
     fn with<T>(&self, use_it: impl FnOnce(&mut Drafts) -> T) -> T {
@@ -206,29 +211,8 @@ pub fn Card(
     };
 
     // The time of the day from which somebody can say that the video is not there.
-    let early = RwSignal::new(None::<String>);
     let wait = Memo::new(move |_| post.with(|p| p.as_ref().map_or(0, |p| p.wait)));
-    let timer = StoredValue::new(None::<TimeoutHandle>);
-    let stop = move || {
-        if let Some(timer) = timer.try_update_value(Option::take).flatten() {
-            timer.clear();
-        }
-    };
-    on_cleanup(stop);
-    Effect::new(move |_| {
-        stop();
-        let wait = wait.get();
-        early.set((wait > 0).then(|| {
-            let when = js_sys::Date::new(&(js_sys::Date::now() + f64::from(wait) * 1000.0).into());
-            // The minute that is not over yet does not count.
-            let minutes = when.get_hours() * 60 + when.get_minutes() + 1;
-            format!("{}:{:02}", minutes / 60 % 24, minutes % 60)
-        }));
-        if wait > 0 {
-            let over = move || early.set(None);
-            timer.set_value(set_timeout_with_handle(over, Duration::from_secs(wait.into())).ok());
-        }
-    });
+    let early = until(wait);
 
     let account = move || {
         let address = post.with(|post| post.as_ref()?.account.clone())?;
@@ -333,7 +317,7 @@ pub fn Card(
                 <How service connection post />
             </Show>
             <Show when=move || can_connect.get()>
-                <Connect slug=slug.get_value() post is_ready all_unsaved />
+                <Connect slug=slug.get_value() post is_ready />
             </Show>
             <Show when=move || is_open.get()>
                 {move || {
@@ -413,41 +397,7 @@ fn Connect(
     post: Memo<Option<api::Post>>,
     /// A login is there, and nothing but its end is wrong with it.
     is_ready: Memo<bool>,
-    all_unsaved: RwSignal<HashSet<(String, Service)>>,
 ) -> impl IntoView {
-    let told = expect_context::<Told>();
-    let slug = StoredValue::new(slug);
-    let is_busy = RwSignal::new(false);
-    let trouble = RwSignal::new(None::<String>);
-    let is_unsaved = Memo::new(move |_| all_unsaved.with(|all| !all.is_empty()));
-    let connect = move |_| {
-        if is_busy.get_untracked() {
-            return;
-        }
-        is_busy.set(true);
-        trouble.set(None);
-        spawn_local(async move {
-            let answer = server::connect(&slug.get_value()).await;
-            // Something may have been written meanwhile.
-            let is_unsaved = is_unsaved.try_get_untracked().unwrap_or(true);
-            match answer {
-                Ok(address) if !is_unsaved => {
-                    if window().location().assign(&address).is_ok() {
-                        // For whoever comes back with the browser's own key and finds this page as
-                        // it was.
-                        TimeoutFuture::new(10_000).await;
-                    }
-                }
-                Ok(_) => {}
-                Err(words) => {
-                    trouble.try_set(Some(words));
-                    // The account may be connected by now.
-                    told.load().await;
-                }
-            }
-            is_busy.try_set(false);
-        });
-    };
     let about = move || {
         let address = post.with(|post| post.as_ref()?.account.clone());
         words::connect(address.as_deref().map(account_name))
@@ -457,20 +407,7 @@ fn Connect(
             <p class="problem">{words::OVER}</p>
         </Show>
         <p>{about}</p>
-        <Show when=move || is_unsaved.get()>
-            <p class="quiet">{words::SAVE_FIRST}</p>
-        </Show>
-        <div class="keys">
-            <button
-                type="button"
-                class="ws-key main"
-                disabled=move || is_busy.get() || is_unsaved.get()
-                on:click=connect
-            >
-                "Pripojiť YouTube"
-            </button>
-        </div>
-        {move || trouble.get().map(|words| view! { <p class="problem" role="alert">{words}</p> })}
+        <ConnectKey clip=slug purpose=Purpose::Publish label="Pripojiť YouTube" />
     }
 }
 
