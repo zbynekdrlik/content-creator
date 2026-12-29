@@ -88,6 +88,7 @@ export default defineConfig({
     server(WITHOUT_ACCOUNTS, {}),
     server(CONNECT, {
       CC_ACCOUNTS: join(folder, 'accounts-to-connect'),
+      CC_CLOCK_AHEAD: process.env.E2E_AHEAD,
       CC_ADDRESS: `http://127.0.0.1:${CONNECT}`,
       CC_ADDRESS_YOUTUBE: 'https://example.org/@ucet-youtube',
       CC_YOUTUBE_PRIVACY: 'private',

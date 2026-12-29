@@ -84,7 +84,7 @@ export class Clip {
   }
 
   /** What the session sees of this clip, by the command that it uses. */
-  openNotes(): { id: number; text: string; state: string; seconds: number | null; fingerprint: string }[] {
+  openNotes(): { id: number; text: string; state: string; seconds: number | null; fingerprint: string; plan: string | null }[] {
     return command('list').filter((note) => note.clip === this.slug);
   }
 

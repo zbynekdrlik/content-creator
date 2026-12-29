@@ -6,21 +6,32 @@ import { type Clip, ahead, expect, fits, putLogin, removeLogins, test, toConnect
 const HOUR = 60 * 60;
 const DAYS = ['v nedeľu', 'v pondelok', 'v utorok', 'v stredu', 'vo štvrtok', 'v piatok', 'v sobotu'];
 
+/** At this moment every test here begins, for the browser and for the server: a noon in January, far
+ * from the days on which the clocks change. */
+const NOW = Date.UTC(2027, 0, 15, 11);
+/** The clock of the server so many seconds after that moment. */
+const setClock = (seconds: number) => ahead((NOW - Date.now()) / 1000 + seconds);
+
+test.beforeEach(async ({ page, clip }) => {
+  expect(clip).toBeTruthy();
+  await page.clock.setFixedTime(NOW);
+  setClock(0);
+});
+
 /** The whole minute in so many hours, as it is on the wall in Bratislava. */
 function inHours(hours: number) {
-  const at = new Date(Math.floor((Date.now() + hours * HOUR * 1000) / 60_000) * 60_000);
+  const at = new Date(NOW + hours * HOUR * 1000);
   const wall = (at: Date) => at.toLocaleString('sv-SE', { timeZone: 'Europe/Bratislava' }).split(' ');
   const [day, time] = wall(at);
-  const [year, month, date] = day.split('-').map(Number);
-  const is = year === Number(wall(new Date())[0].slice(0, 4)) ? '' : ` ${year}`;
+  const [, month, date] = day.split('-').map(Number);
   const weekday = DAYS[new Date(`${day}T12:00:00Z`).getUTCDay()];
   const [hour, minute] = time.split(':');
   return {
     day,
     time: `${hour}:${minute}`,
-    words: `${weekday} ${date}. ${month}.${is} o ${Number(hour)}:${minute}`,
+    words: `${weekday} ${date}. ${month}. o ${Number(hour)}:${minute}`,
     /** Moves the clock of the server so many seconds after this moment. */
-    pass: (seconds = 1) => ahead((at.getTime() - Date.now()) / 1000 + seconds),
+    pass: (seconds = 1) => setClock(hours * HOUR + seconds),
   };
 }
 
@@ -123,11 +134,8 @@ test('a time that is over, or that there is not, is refused', async ({ page, cli
   await expect(card.getByText('Tento čas už prešiel.')).toBeVisible();
   const confirm = card.getByRole('button', { name: 'Potvrdiť plán' });
   await expect(confirm).toBeDisabled();
-  // Only the server knows when the clocks change: the next last Sunday of March.
-  const year = new Date().getFullYear() + (new Date().getMonth() > 1 ? 1 : 0);
-  const last = new Date(Date.UTC(year, 2, 31));
-  last.setUTCDate(31 - last.getUTCDay());
-  await card.getByLabel('Deň').fill(last.toISOString().slice(0, 10));
+  // Only the server knows when the clocks change.
+  await card.getByLabel('Deň').fill('2027-03-28');
   await card.getByLabel('Čas na Slovensku').fill('02:30');
   allow(/status of 422/);
   await confirm.click();
@@ -175,7 +183,11 @@ test('a changed video does not go out, and can be planned anew', async ({ page, 
   await plan(card, at);
   replaceVideo(clip);
   await page.reload();
-  await expect(card.getByText('Zatiaľ by nič nevyšlo. Video sa od naplánovania zmenilo.')).toBeVisible();
+  await expect(card.getByText('Podľa tohto plánu už nič nevyjde. Zrušte ho, pozrite si nové video')).toBeVisible();
+  await expect(card.getByText(/^Vyjde/)).toHaveCount(0);
+  await expect(card.getByRole('button', { name: 'Zmeniť čas' })).toHaveCount(0);
+  await expect(card.getByRole('button', { name: 'Zrušiť plán' })).toBeVisible();
+  await fits(page);
   at.pass();
   await expect(card.getByText('Plán nevyšiel', { exact: true })).toBeVisible();
   await expect(card.getByText('ale nič sa nezverejnilo. Video sa od naplánovania zmenilo.')).toBeVisible();
@@ -210,10 +222,81 @@ test('TikTok gets it into the app, and an open note is told', async ({ clip }) =
   await card.getByRole('button', { name: 'Naplánovať' }).click();
   await choose(card, at);
   await expect(card.getByText(`Do aplikácie TikTok príde ${at.words}`)).toBeVisible();
-  await expect(card.getByText('K videu je otvorená pripomienka. Naplánuje sa táto verzia.')).toBeVisible();
+  await card.getByRole('button', { name: 'Potvrdiť plán' }).click();
+  await expect(card.getByText('K videu je otvorená pripomienka. Naozaj naplánovať túto verziu?')).toBeVisible();
   await card.getByRole('button', { name: 'Späť' }).click();
   await expect(card.getByLabel('Deň')).toHaveCount(0);
   await expect(card.getByRole('button', { name: 'Zverejniť' })).toBeEnabled();
+});
+
+test('a new note stops the plan until it is answered', async ({ page, clip }) => {
+  const at = inHours(3);
+  const card = (await clip.open()).card('youtube');
+  await plan(card, at);
+  await clip.note('Titulky sú malé');
+  await expect(card.getByText('Po naplánovaní pribudla pripomienka')).toBeVisible();
+  await expect(card.getByText('Preto nič nevyjde.')).toBeVisible();
+  await expect(card.getByText(/^Vyjde/)).toHaveCount(0);
+  await fits(page);
+  // Whoever works on it knows how much time there is.
+  expect(clip.openNotes()[0].plan).toBe('2027-01-15T14:00:00Z');
+  await page.goto('/');
+  const line = page.getByRole('link', { name: clip.title });
+  await expect(line.getByText('Nič nevyjde. Po naplánovaní pribudla pripomienka')).toBeVisible();
+  await expect(line.getByText('Plán stojí', { exact: true })).toBeVisible();
+  await fits(page);
+  await line.click();
+
+  clip.take();
+  clip.answer('Titulky ostávajú, aké boli.');
+  await expect(card.getByText(`Vyjde ${at.words}`)).toBeVisible();
+  await clip.note('Predsa len ich zväčšite');
+  await expect(card.getByText(/^Vyjde/)).toHaveCount(0);
+  at.pass();
+  await expect(card.getByText('Plán nevyšiel', { exact: true })).toBeVisible();
+  await expect(card.getByText('ale nič sa nezverejnilo. Po naplánovaní pribudla pripomienka')).toBeVisible();
+  expect(await clip.published('youtube')).toHaveLength(0);
+
+  // In spite of the note: the same question as before a press.
+  const again = inHours(5);
+  await card.getByRole('button', { name: 'Naplánovať' }).click();
+  await choose(card, again);
+  await card.getByRole('button', { name: 'Potvrdiť plán' }).dblclick();
+  await expect(card.getByText('Naozaj naplánovať túto verziu?')).toBeVisible();
+  await card.getByRole('button', { name: 'Nie, počkať' }).click();
+  await expect(card.getByText('Naozaj naplánovať túto verziu?')).toHaveCount(0);
+  await expect(card.getByText('Plán nevyšiel', { exact: true })).toBeVisible();
+  await card.getByRole('button', { name: 'Potvrdiť plán' }).click();
+  await card.getByRole('button', { name: 'Áno, naplánovať' }).click();
+  await isPlanned(card);
+  again.pass();
+  await isOut(card);
+  expect(await clip.published('youtube')).toHaveLength(1);
+});
+
+test('a page that is left open does not promise a time that has passed', async ({ page, clip }) => {
+  const at = inHours(3);
+  const card = (await clip.open()).card('youtube');
+  await plan(card, at);
+  // A server whose plans stand still tells nobody that something has changed.
+  let asked = 0;
+  await page.route('**/api/clips', async (route) => {
+    const answer = await route.fetch();
+    const told = await answer.json();
+    const one = told.clips.find((one: { slug: string }) => one.slug === clip.slug);
+    const waiting = one.posts.find((post: { service: string }) => post.service === 'youtube').plan;
+    if (asked++) Object.assign(waiting, { stop: 'due', why: 'Naplánovaný čas už prešiel a klip ešte nevyšiel.', is_due: true, good_for: 0 });
+    else waiting.good_for = 2;
+    await route.fulfill({ response: answer, json: told });
+  });
+  await page.reload();
+  await expect(card.getByText(`Vyjde ${at.words}`)).toBeVisible();
+  await expect(card.getByText('Naplánovaný čas už prešiel a klip ešte nevyšiel. Skúšame to ďalej')).toBeVisible();
+  await expect(card.getByText(/^Vyjde/)).toHaveCount(0);
+  await page.unrouteAll({ behavior: 'wait' });
+  await page.reload();
+  await card.getByRole('button', { name: 'Zrušiť plán' }).click();
+  await expect(card.getByText('Čaká na zverejnenie')).toBeVisible();
 });
 
 test('a service without a connection or done by hand is not planned', async ({ page, clip }) => {
