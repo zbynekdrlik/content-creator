@@ -50,6 +50,19 @@ pub fn put_clip(folder: &Path, slug: &str) {
     std::fs::write(clip.join("clip.json"), file.to_string()).unwrap();
 }
 
+/// What is in `folder` as it is now, for the next server: the first one still holds its own data.
+pub fn copy_of(folder: &Path) -> TempDir {
+    let copy = tempfile::tempdir().unwrap();
+    for part in ["clips", "accounts", "page"] {
+        std::os::unix::fs::symlink(folder.join(part), copy.path().join(part)).unwrap();
+    }
+    std::fs::create_dir(copy.path().join("data")).unwrap();
+    for file in ["data/content-creator.db", "data/content-creator.db-wal"] {
+        std::fs::copy(folder.join(file), copy.path().join(file)).unwrap();
+    }
+    copy
+}
+
 impl Rig {
     pub async fn with(door: Door, is_connected: bool) -> Self {
         let folder = tempfile::tempdir().unwrap();

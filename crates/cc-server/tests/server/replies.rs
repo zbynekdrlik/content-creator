@@ -7,11 +7,11 @@ use cc_core::Service;
 use cc_core::stats::Login;
 use cc_core::talk::{Comments, Given, Replied, Talk};
 use cc_fake::Mode;
-use cc_server::Audit;
+use cc_server::{Audit, Door};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
-use crate::rig::{CLIP, Rig};
+use crate::rig::{CLIP, Rig, copy_of};
 use crate::statistics::{accounts, put_out};
 
 const FIRST: &str = "Ug-one-video0";
@@ -141,6 +141,97 @@ async fn an_answer_whose_end_does_not_come_is_unknown_in_time() {
     assert_eq!(reply(&rig, "press-one").await, Replied::Unknown);
     assert!(begun.elapsed() < Duration::from_secs(35), "{:?}", begun.elapsed());
     assert_eq!(audit(&rig).last().unwrap().what, "reply: unknown");
+}
+
+/// The comments as the page gets them.
+async fn threads(rig: &Rig) -> Value {
+    let at = format!("{}/api/clips/{CLIP}/comments", rig.base);
+    let told: Value = rig.http.get(at).send().await.unwrap().json().await.unwrap();
+    told["comments"]["what"]["list"].clone()
+}
+
+async fn looked(rig: &Rig, key: &str, is_there: bool) -> StatusCode {
+    let path = format!("/api/clips/{CLIP}/comments/looked");
+    rig.ask(Method::POST, &path, &json!({ "key": key, "is_there": is_there })).await.0
+}
+
+#[tokio::test]
+async fn after_an_unknown_end_nothing_goes_out_until_a_person_has_decided() {
+    for is_there in [false, true] {
+        let rig = rig().await;
+        rig.fake.behave("youtube-comments", Mode::Broken);
+        assert_eq!(reply(&rig, "press-one").await, Replied::Unknown);
+        rig.fake.behave("youtube-comments", Mode::Good);
+        let came = reply(&rig, "press-two").await;
+        assert!(matches!(&came, Replied::Refused(why) if why.contains("Najprv")), "{came:?}");
+        assert!(rig.fake.replies().is_empty());
+        let open = threads(&rig).await[0]["open"].clone();
+        assert_eq!((&open["key"], &open["is_sending"]), (&json!("press-one"), &json!(false)));
+
+        assert_eq!(looked(&rig, "press-one", is_there).await, StatusCode::OK);
+        // Somebody else cannot say the opposite later.
+        assert_eq!(looked(&rig, "press-one", !is_there).await, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(threads(&rig).await[0]["open"], Value::Null);
+        let last = audit(&rig).pop().unwrap();
+        let what = if is_there { "reply: is there" } else { "reply: is not there" };
+        assert_eq!((&*last.what, &*last.who), (what, "Manažérka"));
+        assert_eq!(reply(&rig, "press-two").await, Replied::Sent);
+        assert_eq!(rig.fake.replies().len(), 1);
+    }
+}
+
+/// Until the call is there.
+async fn is_called(rig: &Rig, call: &str) {
+    while !rig.fake.calls().iter().any(|made| made == call) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn while_an_answer_is_on_its_way_no_other_one_goes() {
+    let rig = rig().await;
+    rig.fake.delay(INSERT, Duration::from_secs(3));
+    let meanwhile = async {
+        is_called(&rig, INSERT).await;
+        let came = reply(&rig, "press-two").await;
+        assert!(matches!(&came, Replied::Refused(why) if why.contains("odosiela")), "{came:?}");
+        assert_eq!(looked(&rig, "press-one", false).await, StatusCode::UNPROCESSABLE_ENTITY);
+        // Whoever loads the page anew sees it, although it has just begun.
+        let open = threads(&rig).await[0]["open"].clone();
+        assert_eq!((&open["key"], &open["is_sending"]), (&json!("press-one"), &json!(true)));
+        assert_eq!(send(&rig, "press-one", WORDS).await.1, json!({ "is": "sending" }));
+    };
+    let (came, ()) = tokio::join!(reply(&rig, "press-one"), meanwhile);
+    assert_eq!(came, Replied::Sent);
+    assert_eq!(rig.fake.replies().len(), 1);
+    assert_eq!(threads(&rig).await[0]["open"], Value::Null);
+}
+
+#[tokio::test]
+async fn of_two_presses_at_the_same_moment_one_goes() {
+    let rig = rig().await;
+    rig.fake.delay(INSERT, Duration::from_secs(1));
+    let (one, two) = tokio::join!(reply(&rig, "press-one"), reply(&rig, "press-two"));
+    let sent = [&one, &two].into_iter().filter(|came| **came == Replied::Sent).count();
+    assert_eq!((sent, rig.fake.replies().len()), (1, 1), "{one:?} {two:?}");
+}
+
+#[tokio::test]
+async fn an_answer_that_the_server_did_not_outlive_is_unknown_at_once() {
+    let rig = rig().await;
+    rig.fake.delay(INSERT, Duration::from_secs(2));
+    let next = async {
+        is_called(&rig, INSERT).await;
+        let copy = copy_of(rig.folder.path());
+        let door = Door::Open("Manažérka".into());
+        let next = Rig::start(door, rig.fake.clone(), rig.settings.clone(), copy).await;
+        next.app.begin().unwrap();
+        let open = threads(&next).await[0]["open"].clone();
+        assert_eq!((&open["key"], &open["is_sending"]), (&json!("press-one"), &json!(false)));
+        assert_eq!(audit(&next).pop().unwrap().what, "reply: unknown");
+        assert!(matches!(reply(&next, "press-two").await, Replied::Refused(_)));
+    };
+    tokio::join!(reply(&rig, "press-one"), next);
 }
 
 #[tokio::test]

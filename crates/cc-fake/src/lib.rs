@@ -83,6 +83,8 @@ pub enum Mode {
     NoChannel,
     /// An answer to a comment gets a fault of the service, and is not out.
     Broken,
+    /// An answer to a comment takes six seconds.
+    SlowInsert,
     /// The person has not allowed all that was asked for.
     NotAll,
     /// There is nothing yet.
@@ -143,6 +145,7 @@ impl Mode {
             "off" => Self::Off,
             "no-channel" => Self::NoChannel,
             "broken" => Self::Broken,
+            "slow-insert" => Self::SlowInsert,
             "not-all" => Self::NotAll,
             "empty" => Self::Empty,
             _ => return None,
@@ -963,6 +966,9 @@ async fn youtube_reply(
     if mode == Mode::Refuse {
         let error = json!({ "code": 403, "message": text, "errors": [{ "reason": "forbidden" }] });
         return refusal(StatusCode::FORBIDDEN, json!({ "error": error }));
+    }
+    if mode == Mode::SlowInsert {
+        tokio::time::sleep(Duration::from_secs(6)).await;
     }
     if mode == Mode::Broken {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();

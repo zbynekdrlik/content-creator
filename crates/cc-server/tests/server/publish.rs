@@ -148,15 +148,7 @@ async fn the_next_server_asks_for_what_was_on_its_way() {
 
     // The same folder with a new server; by now Instagram knows.
     let Rig { fake, settings, folder, .. } = rig;
-    let old = folder.path().join("data");
-    let copy = tempfile::tempdir().unwrap();
-    for part in ["clips", "accounts", "page"] {
-        std::os::unix::fs::symlink(folder.path().join(part), copy.path().join(part)).unwrap();
-    }
-    std::fs::create_dir(copy.path().join("data")).unwrap();
-    for file in ["content-creator.db", "content-creator.db-wal"] {
-        std::fs::copy(old.join(file), copy.path().join("data").join(file)).unwrap();
-    }
+    let copy = copy_of(folder.path());
     fake.behave("instagram", Mode::Good);
     let next = Rig::start(Door::Open("Ja".into()), fake, settings, copy).await;
     next.app.begin().unwrap();

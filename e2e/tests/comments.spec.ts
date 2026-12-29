@@ -49,24 +49,54 @@ test('an unknown result is told, and only a person sends it again', async ({ pag
   await clip.open();
   const video = await clip.putOut();
   const first = thread(page, '@divak-jeden');
-  await first.getByRole('button', { name: 'Napísať odpoveď' }).click();
-  await first.getByLabel('Vaša odpoveď').fill('Vidíme sa v nedeľu.');
+  const write = async () => {
+    await first.getByRole('button', { name: 'Napísať odpoveď' }).click();
+    await first.getByLabel('Vaša odpoveď').fill('Vidíme sa v nedeľu.');
+  };
+  const isOpen = async () => {
+    await expect(first.getByText('Nevieme, či odpoveď vyšla. Pozrite sa na YouTube pod tento komentár.')).toBeVisible();
+    await expect(first.getByRole('button', { name: /^(Odpovedať|Napísať odpoveď)$/ })).toHaveCount(0);
+  };
+  await write();
   await clip.behave('youtube-comments', 'broken');
   await first.getByRole('button', { name: 'Odpovedať' }).click();
-  await expect(first.getByText('Nevieme, či odpoveď vyšla. Pozrite sa na YouTube pod tento komentár.')).toBeVisible();
-  await expect(first.getByRole('button', { name: 'Odpovedať' })).toHaveCount(0);
+  await isOpen();
   await expect(first.getByLabel('Vaša odpoveď')).not.toBeEditable();
+  // The text stays for another try, which ends the same way.
+  await first.getByRole('button', { name: 'Nie je tam' }).click();
+  await expect(first.getByLabel('Vaša odpoveď')).toHaveValue('Vidíme sa v nedeľu.');
+  await first.getByRole('button', { name: 'Odpovedať' }).click();
+  await isOpen();
+
   await clip.behave('youtube-comments', 'good');
-  // Also whoever loads the page anew knows it.
+  // Whoever loads the page anew has to decide too.
   await page.reload();
-  await expect(first.getByText('nevieme, či vyšla. Pozrite sa na YouTube.')).toBeVisible();
+  await isOpen();
   expect(await clip.replies(video)).toEqual([]);
-  await first.getByRole('button', { name: 'Napísať odpoveď' }).click();
-  await first.getByLabel('Vaša odpoveď').fill('Vidíme sa v nedeľu.');
+  await first.getByRole('button', { name: 'Nie je tam' }).click();
+  await write();
   await first.getByRole('button', { name: 'Odpovedať' }).click();
   await expect(first.getByText('Odpoveď je na YouTube.')).toBeVisible();
   expect(await clip.replies(video)).toHaveLength(1);
-  await expect(first.getByText('nevieme, či vyšla')).toHaveCount(0);
+});
+
+test('an answer on its way is shown also after the page was loaded anew', async ({ page, clip }) => {
+  await clip.open();
+  const video = await clip.putOut();
+  const first = thread(page, '@divak-jeden');
+  await first.getByRole('button', { name: 'Napísať odpoveď' }).click();
+  await first.getByLabel('Vaša odpoveď').fill('Ďakujeme!');
+  await clip.behave('youtube-comments', 'slow-insert');
+  await first.getByRole('button', { name: 'Odpovedať' }).click();
+  await expect(first.getByRole('button', { name: 'Odosiela sa…' })).toBeVisible();
+  await page.reload();
+  await expect(first.getByText('Odpoveď sa ešte odosiela.')).toBeVisible();
+  await expect(first.getByRole('button', { name: 'Napísať odpoveď' })).toHaveCount(0);
+  await expect(first.getByRole('button', { name: 'Nie je tam' })).toHaveCount(0);
+  // The page finds out by itself.
+  await expect(first.getByRole('listitem').filter({ hasText: 'Ďakujeme!' })).toBeVisible({ timeout: 20_000 });
+  await expect(first.getByRole('button', { name: 'Napísať odpoveď' })).toBeVisible();
+  expect(await clip.replies(video)).toHaveLength(1);
 });
 
 test('a refusal says why, and the text stays', async ({ page, clip }) => {
