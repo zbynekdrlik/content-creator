@@ -341,6 +341,13 @@ async fn the_socket_of_the_notes_cannot_answer() {
     assert_eq!(answer.status(), StatusCode::NOT_FOUND);
 }
 
+/// The page may still be asking when a person takes back that the clip is out.
+#[tokio::test]
+async fn a_clip_that_is_not_out_has_no_comments_and_is_no_error() {
+    let rig = Rig::new().await;
+    assert_eq!(talk(&rig).await.comments, Comments::NoLink);
+}
+
 #[tokio::test]
 async fn without_the_login_the_page_says_so() {
     let rig = Rig::new().await;
