@@ -8,14 +8,14 @@ use crate::proof::{Trouble, Why};
 pub struct Permissions {
     /// Without these nothing can be published.
     pub needed: &'static [&'static str],
-    /// These come with them and only read.
-    pub harmless: &'static [&'static str],
+    /// These may be there too.
+    pub others: &'static [&'static str],
 }
 
 /// Exactly this one: <https://developers.google.com/youtube/v3/docs/videos/insert>. `youtube` and
 /// `youtube.force-ssl` can delete.
 pub const YOUTUBE: Permissions =
-    Permissions { needed: &["https://www.googleapis.com/auth/youtube.upload"], harmless: &[] };
+    Permissions { needed: &["https://www.googleapis.com/auth/youtube.upload"], others: &[] };
 
 /// Of the second login, which only reads: exactly these two, and neither can change anything.
 /// <https://developers.google.com/youtube/analytics/reference/reports/query> wants both.
@@ -24,7 +24,7 @@ pub const YOUTUBE_READ: Permissions = Permissions {
         "https://www.googleapis.com/auth/youtube.readonly",
         "https://www.googleapis.com/auth/yt-analytics.readonly",
     ],
-    harmless: &[],
+    others: &[],
 };
 
 /// Of the third login, for the comments. It could also delete and change videos, and there is no
@@ -32,27 +32,49 @@ pub const YOUTUBE_READ: Permissions = Permissions {
 /// The owner has allowed it for this alone on 29.12.2026 (issue 6). So a test holds the few calls
 /// that `comments` makes, and this list must not get into the one of another login.
 pub const YOUTUBE_COMMENTS: Permissions =
-    Permissions { needed: &["https://www.googleapis.com/auth/youtube.force-ssl"], harmless: &[] };
+    Permissions { needed: &["https://www.googleapis.com/auth/youtube.force-ssl"], others: &[] };
 
-/// <https://developers.facebook.com/docs/instagram-platform/content-publishing/>, and the two that
-/// <https://developers.facebook.com/docs/permissions> names as their dependencies and that only
-/// read. `public_profile` is given to every app and cannot be taken away. Not here, on purpose:
-/// `instagram_manage_contents` deletes posts, `pages_read_user_content` deletes comments.
-pub const INSTAGRAM: Permissions = Permissions {
-    needed: &["instagram_basic", "instagram_content_publish"],
-    harmless: &["pages_show_list", "pages_read_engagement", "public_profile"],
-};
+/// Instagram and Facebook have one login, of a system user of the church's business portfolio. The
+/// owner has allowed it more than publishing on 29.12.2026 (issue 2): comments, messages and
+/// statistics, because people may answer from the page later. `pages_manage_posts` can delete posts of
+/// the page and `pages_manage_engagement` comments; the program calls neither, and a test holds the
+/// few calls that it makes. The two `branded_content`, `shopping_tag_products` and `manage_metadata`
+/// came along at Meta. Not here, on purpose: `instagram_manage_contents`, which deletes posts, ads and
+/// `business_management`.
+const META: &[&str] = &[
+    "instagram_basic",
+    "instagram_branded_content_ads_brand",
+    "instagram_branded_content_brand",
+    "instagram_content_publish",
+    "instagram_manage_comments",
+    "instagram_manage_insights",
+    "instagram_manage_messages",
+    "instagram_shopping_tag_products",
+    "pages_manage_engagement",
+    "pages_manage_metadata",
+    "pages_manage_posts",
+    "pages_messaging",
+    "pages_read_engagement",
+    "pages_read_user_content",
+    "pages_show_list",
+    "public_profile",
+    "read_insights",
+];
 
-/// <https://developers.facebook.com/docs/video-api/guides/reels-publishing/>. `pages_manage_posts`
-/// can delete too, and there is no narrower one: so Facebook is off unless the owner says so.
+/// <https://developers.facebook.com/docs/instagram-platform/content-publishing/>
+pub const INSTAGRAM: Permissions =
+    Permissions { needed: &["instagram_basic", "instagram_content_publish"], others: META };
+
+/// <https://developers.facebook.com/docs/video-api/guides/reels-publishing/>. Facebook is off unless
+/// `CC_FACEBOOK_ENABLED=1`.
 pub const FACEBOOK: Permissions = Permissions {
     needed: &["pages_manage_posts", "pages_read_engagement", "pages_show_list"],
-    harmless: &["public_profile"],
+    others: META,
 };
 
 /// <https://developers.tiktok.com/doc/tiktok-api-scopes>. The login asks for `user.info.basic`.
 pub const TIKTOK: Permissions =
-    Permissions { needed: &["video.upload"], harmless: &["user.info.basic"] };
+    Permissions { needed: &["video.upload"], others: &["user.info.basic"] };
 
 impl Permissions {
     pub fn check(&self, granted: &BTreeSet<String>) -> Result<(), Trouble> {
@@ -61,7 +83,7 @@ impl Permissions {
             return Err(Trouble::new(Why::Unreachable, "the answer has no permissions"));
         }
         let is_known = |one: &&String| {
-            self.needed.contains(&one.as_str()) || self.harmless.contains(&one.as_str())
+            self.needed.contains(&one.as_str()) || self.others.contains(&one.as_str())
         };
         let more: Vec<&str> =
             granted.iter().filter(|one| !is_known(one)).map(String::as_str).collect();
@@ -120,10 +142,15 @@ mod tests {
         assert_eq!(why(&TIKTOK, "user.info.basic,video.upload"), None);
         assert_eq!(why(&TIKTOK, "video.upload,video.publish"), Some(Why::TooMuch));
         assert_eq!(why(&TIKTOK, "user.info.basic"), Some(Why::TooLittle));
-        let instagram = "instagram_basic,instagram_content_publish";
-        assert_eq!(why(&INSTAGRAM, instagram), None);
-        for more in ["instagram_manage_contents", "pages_manage_posts", "pages_read_user_content"] {
-            assert_eq!(why(&INSTAGRAM, &format!("{instagram},{more}")), Some(Why::TooMuch));
+        let all = META.join(",");
+        for permissions in [&INSTAGRAM, &FACEBOOK] {
+            assert_eq!(why(permissions, &all), None);
+            for more in ["instagram_manage_contents", "ads_management", "business_management"] {
+                assert_eq!(why(permissions, &format!("{all},{more}")), Some(Why::TooMuch));
+            }
         }
+        assert_eq!(why(&INSTAGRAM, "instagram_basic,instagram_content_publish"), None);
+        assert_eq!(why(&INSTAGRAM, "instagram_basic,pages_show_list"), Some(Why::TooLittle));
+        assert_eq!(why(&FACEBOOK, "pages_show_list,pages_read_engagement"), Some(Why::TooLittle));
     }
 }
