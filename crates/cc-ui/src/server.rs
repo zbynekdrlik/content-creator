@@ -1,4 +1,4 @@
-use cc_core::api::Purpose;
+use cc_core::api::{Purpose, Visibility};
 use cc_core::stats::Statistics;
 use cc_core::talk::{LookedReply, Replied, SendReply, Talk};
 use cc_core::{Service, Text, api};
@@ -7,6 +7,7 @@ use futures_util::future::{Either, select};
 use gloo_net::http::{Request, Response};
 use gloo_net::websocket::futures::WebSocket;
 use gloo_timers::future::TimeoutFuture;
+use jiff::civil::DateTime;
 use leptos::prelude::window;
 use serde::de::DeserializeOwned;
 
@@ -73,6 +74,30 @@ pub async fn press(
 ) -> Answer<api::Clip> {
     let at = format!("{}/publish", post(slug, service));
     give(Request::post(&at), &api::Press { seen, fingerprint }).await
+}
+
+/// As [`press`], at a time on the wall. `visibility` is what the card says about who will see it.
+pub async fn plan(
+    slug: &str,
+    service: Service,
+    seen: Text,
+    fingerprint: String,
+    at: DateTime,
+    visibility: Visibility,
+) -> Answer<api::Clip> {
+    let to = format!("{}/plan", post(slug, service));
+    give(Request::post(&to), &api::MakePlan { seen, fingerprint, at, visibility }).await
+}
+
+/// `plan` is the number of the one that the person was shown, also below.
+pub async fn move_plan(slug: &str, service: Service, plan: i64, at: DateTime) -> Answer<api::Clip> {
+    let to = format!("{}/plan/move", post(slug, service));
+    give(Request::post(&to), &api::MovePlan { plan, at }).await
+}
+
+pub async fn cancel_plan(slug: &str, service: Service, plan: i64) -> Answer<api::Clip> {
+    let to = format!("{}/plan/cancel", post(slug, service));
+    give(Request::post(&to), &api::CancelPlan { plan }).await
 }
 
 /// Of this clip, or of all that are out.

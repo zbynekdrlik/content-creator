@@ -1,7 +1,9 @@
 //! What the server and the page say to each other, as JSON.
 
+use jiff::civil::DateTime;
 use serde::{Deserialize, Serialize};
 
+use crate::plan::{PlanState, Stop};
 use crate::{NoteRefusal, NoteState, Refusal, Service, State, Text};
 
 /// `GET /api/status`
@@ -53,6 +55,9 @@ pub struct Note {
     pub answer: Option<String>,
     /// See [`SendNote`].
     pub key: String,
+    /// When this clip goes out by itself, in UTC: the earliest of the plans that wait.
+    #[serde(default)]
+    pub plan: Option<String>,
 }
 
 /// `POST /api/clips/{slug}/notes`
@@ -125,6 +130,54 @@ pub struct Post {
     pub note: Option<String>,
     /// What the service itself answered, for whoever mends it.
     pub answer: Option<String>,
+    /// The one that waits, or that the last try or its failing was about.
+    pub plan: Option<Plan>,
+}
+
+/// When a post goes out by itself. Every time is that of the wall in Bratislava, wherever the person
+/// is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Plan {
+    /// A moved plan has another one. Whoever moves or cancels says it back.
+    pub number: i64,
+    pub at: DateTime,
+    /// Who has chosen this time.
+    pub who: String,
+    pub state: PlanState,
+    /// In words: why nothing went out, or nothing would if the time were now.
+    pub why: Option<String>,
+    /// The same while the plan waits.
+    pub stop: Option<Stop>,
+    /// The time has come.
+    pub is_due: bool,
+    /// After so many seconds a plan that waits with nothing against it has to be asked for anew.
+    pub good_for: u32,
+    /// When it has begun, if that was late.
+    pub late: Option<DateTime>,
+}
+
+/// `POST /api/clips/{slug}/{service}/plan`
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MakePlan {
+    /// As in [`Press`]: only what the person has seen goes out.
+    pub seen: Text,
+    pub fingerprint: String,
+    pub at: DateTime,
+    /// Who will see the video, as the page has said it.
+    pub visibility: Visibility,
+}
+
+/// `POST /api/clips/{slug}/{service}/plan/move`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MovePlan {
+    pub plan: i64,
+    pub at: DateTime,
+}
+
+/// `POST /api/clips/{slug}/{service}/plan/cancel`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CancelPlan {
+    pub plan: i64,
 }
 
 /// `PUT /api/clips/{slug}/{service}`
@@ -379,6 +432,11 @@ impl Error {
                 "Medzitým sa klip zverejňoval znova. Pozrite si, ako je na tom teraz.".into()
             }
             Self::State(Refusal::NothingToConfirm) => "Stav klipu sa medzitým zmenil.".into(),
+            Self::State(Refusal::Planned) => "Klip je naplánovaný. Najprv zrušte plán.".into(),
+            Self::State(Refusal::OpenNote) => Stop::Note.words(),
+            Self::State(Refusal::OldPlan) => {
+                "Tento plán už neplatí, medzitým sa zmenil. Pozrite si, ako je na tom teraz.".into()
+            }
             Self::Note(NoteRefusal::NoSuchNote) => "Takáto pripomienka tu nie je.".into(),
             Self::Note(NoteRefusal::AlreadyTaken) => "Na pripomienke sa už pracuje.".into(),
             Self::Note(NoteRefusal::AlreadyDone) => "Pripomienka je už vybavená.".into(),

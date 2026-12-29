@@ -79,8 +79,10 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         config.addresses,
         config.address,
         config.look_after,
-    );
+    )?
+    .with_clock(config.clock);
     app.begin()?;
+    app.begin_plans();
     app.begin_reading(READ_EVERY);
     // The store holds the lock of the folder, so the socket there is ours.
     let socket = notes::listen(&config.data);

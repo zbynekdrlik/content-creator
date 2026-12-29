@@ -5,7 +5,7 @@ use std::time::Duration;
 use cc_core::Service;
 use cc_publish::Settings;
 
-use crate::{Access, Door};
+use crate::{Access, Clock, Door};
 
 /// A service may work on a video for a while before it can be seen.
 const LOOK_AFTER: Duration = Duration::from_mins(30);
@@ -25,6 +25,8 @@ pub struct Config {
     pub door: Door,
     /// How long after an unknown result somebody can say that the video is not there.
     pub look_after: Duration,
+    /// By which plans go out.
+    pub clock: Clock,
 }
 
 /// The folder that is set by `name`, or the `usual` one in the home.
@@ -104,6 +106,13 @@ impl Config {
                 Duration::from_secs(seconds)
             }
         };
+        let clock = match var("CC_CLOCK_AHEAD") {
+            None => Clock::default(),
+            Some(_) if stand_in.is_none() => {
+                return Err("CC_CLOCK_AHEAD is only for tests with CC_SERVICES_AT".into());
+            }
+            Some(file) => Clock::ahead_by(file.into()),
+        };
         if let Some(privacy) = var("CC_YOUTUBE_PRIVACY") {
             if !["public", "unlisted", "private"].contains(&&*privacy) {
                 return Err(format!("CC_YOUTUBE_PRIVACY cannot be {privacy}"));
@@ -137,6 +146,7 @@ impl Config {
             services,
             door,
             look_after,
+            clock,
         })
     }
 
@@ -227,6 +237,19 @@ mod tests {
         assert!(read(&[ACCESS[0], ACCESS[1], short]).is_err());
         let short = [ACCESS[0], ACCESS[1], short, ("CC_SERVICES_AT", "http://127.0.0.1:1")];
         assert_eq!(read(&short).unwrap().look_after, Duration::from_secs(3));
+    }
+
+    #[test]
+    fn the_clock_is_another_one_only_for_tests() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let ahead = ("CC_CLOCK_AHEAD", file.path().to_str().unwrap());
+        assert!(read(&[ACCESS[0], ACCESS[1], ahead]).is_err());
+        let test = [ACCESS[0], ACCESS[1], ahead, ("CC_SERVICES_AT", "http://127.0.0.1:1")];
+        let clock = read(&test).unwrap().clock;
+        let ahead = || clock.now().duration_since(jiff::Timestamp::now()).as_secs();
+        assert_eq!(ahead(), 0);
+        std::fs::write(file.path(), "3600\n").unwrap();
+        assert!((3599..=3600).contains(&ahead()));
     }
 
     #[test]
