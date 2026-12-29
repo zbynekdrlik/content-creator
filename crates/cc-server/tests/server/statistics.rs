@@ -11,7 +11,7 @@ use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
 use crate::connect::{at_google, come_back};
-use crate::rig::{CLIP, PAGE, Rig, proposal, put_clip};
+use crate::rig::{CLIP, FINGERPRINT, PAGE, Rig, proposal, put_clip};
 
 pub fn accounts(rig: &Rig) -> std::path::PathBuf {
     rig.folder.path().join("accounts")
@@ -161,6 +161,31 @@ async fn why_there_are_no_numbers_is_told() {
     rig.fake.behave("youtube-read", Mode::TooMuch);
     let Login::Refused(why) = of_clip(&rig).await.reader.login else { panic!() };
     assert!(why.contains("smie viac"), "{why}");
+}
+
+#[tokio::test]
+async fn a_fault_of_one_clip_is_not_told_of_another() {
+    let rig = rig().await;
+    put_clip(rig.folder.path(), "druhy-klip");
+    let press = json!({ "seen": proposal(), "fingerprint": FINGERPRINT });
+    rig.ask(Method::POST, "/api/clips/druhy-klip/youtube/publish", &press).await;
+    let second = async || get(&rig, "clips/druhy-klip/statistics").await;
+    while second().await.clips.is_empty() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // A new login, so that nothing is known yet.
+    std::fs::remove_file(accounts(&rig).join("youtube-read.json")).unwrap();
+    cc_fake::connect_reading(&accounts(&rig)).unwrap();
+    rig.fake.behave("youtube-read", Mode::Quota);
+    assert!(of_clip(&rig).await.clips[0].trouble.is_some());
+    rig.fake.behave("youtube-read", Mode::Good);
+    let told = second().await;
+    assert!(matches!(told.clips[0].seen, Seen::Counted(_)), "{told:?}");
+    assert_eq!(told.clips[0].trouble, None);
+    // And its good end does not end the fault of the first one, which was not read since.
+    let all = get(&rig, "statistics").await;
+    let troubles: Vec<_> = all.clips.iter().map(|clip| clip.trouble.is_some()).collect();
+    assert_eq!(troubles, [false, true], "{all:?}");
 }
 
 #[tokio::test]
