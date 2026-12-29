@@ -137,11 +137,11 @@ pub fn about_numbers(span: Span, read: Option<&str>, last: Option<Date>) -> Stri
     let until = day(last);
     match span.first(last) {
         Some(first) => format!(
-            "{read}Čísla sú za dni {} až {until}. Novšie dni dáva YouTube s oneskorením 2 až 3 dni.",
+            "{read}Čísla sú za dni {} až {until} Novšie dni dáva YouTube s oneskorením 2 až 3 dni.",
             day(first)
         ),
         None => format!(
-            "{read}Zdieľania, čas pozerania a stĺpce sú do {until}. Novšie dni dáva YouTube s oneskorením 2 až 3 dni."
+            "{read}Zdieľania, čas pozerania a stĺpce sú do {until} Novšie dni dáva YouTube s oneskorením 2 až 3 dni."
         ),
     }
 }
@@ -255,6 +255,7 @@ mod tests {
     fn the_days_of_the_numbers_are_told() {
         let last = Some(jiff::civil::date(2026, 12, 26));
         let told = about_numbers(Span::Week, Some("29. 12. o 9:41"), last);
+        assert!(!told.contains(".."), "a date has its own full stop");
         assert!(told.contains("20.\u{a0}12. až 26.\u{a0}12.") && told.contains("9:41"), "{told}");
         assert!(about_numbers(Span::All, None, last).contains("do 26.\u{a0}12."));
         assert!(about_numbers(Span::All, None, None).contains("s oneskorením"));
