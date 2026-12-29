@@ -78,7 +78,7 @@ async fn nothing_outside_the_folder_is_given() {
         .ask(
             Method::POST,
             "/api/clips/nie-je/youtube/publish",
-            &json!({ "seen": proposal(), "fingerprint": "" }),
+            &json!({ "seen": proposal(), "fingerprint": "", "seen_note": 0 }),
         )
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
