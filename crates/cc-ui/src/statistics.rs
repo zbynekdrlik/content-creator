@@ -61,7 +61,7 @@ fn Choice<T: Copy + PartialEq + Send + Sync + 'static>(
 
 /// Whose numbers these are, and the way to connect them.
 #[component]
-fn Who(reader: Reader, clip: String) -> impl IntoView {
+fn Who(reader: Reader, deletion: Option<Date>, clip: String) -> impl IntoView {
     let channel = reader.channel.clone().map(|name| {
         view! { <p class="quiet">{format!("Kanál na YouTube: {name}")}</p> }
     });
@@ -76,7 +76,8 @@ fn Who(reader: Reader, clip: String) -> impl IntoView {
             <ConnectKey clip purpose=Purpose::Read label="Pripojiť štatistiky" />
         }
     });
-    view! { {why} {key} }.into_any()
+    let deletion = deletion.map(|on| view! { <p class="problem">{words::deletion(on)}</p> });
+    view! { {why} {deletion} {key} }.into_any()
 }
 
 /// Under the video of a clip that is out.
@@ -96,7 +97,7 @@ pub fn OfClip(
     let body = move || match told.get() {
         None => view! { <p class="quiet">"Načítava sa…"</p> }.into_any(),
         Some(Err(words)) => view! { <p class="problem">{words}</p> }.into_any(),
-        Some(Ok(Statistics { reader, is_reading, last, mut clips })) => {
+        Some(Ok(Statistics { reader, is_reading, last, deletion, mut clips })) => {
             let is_ready = reader.login == Login::Ready;
             let has_channel = reader.channel.clone();
             let can_connect = reader.can_connect;
@@ -105,7 +106,7 @@ pub fn OfClip(
                     <Clip clip last span measure is_reading channel=has_channel can_connect />
                 }
             });
-            view! { <Who reader clip=slug.clone() /> {clip} }.into_any()
+            view! { <Who reader deletion clip=slug.clone() /> {clip} }.into_any()
         }
     };
     view! {
@@ -278,19 +279,20 @@ fn Days(
 pub fn Overview() -> impl IntoView {
     let told = load(None);
     let (span, measure) = (RwSignal::new(Span::default()), RwSignal::new(Measure::Views));
-    let body = move || match told.get() {
+    let body = move || {
+        match told.get() {
         None => view! { <p class="quiet">"Načítava sa…"</p> }.into_any(),
         Some(Err(words)) => view! { <p class="problem">{words}</p> }.into_any(),
         Some(Ok(told)) if told.reader.login != Login::Ready => {
-            view! { <section class="card"><Who reader=told.reader clip=String::new() /></section> }
+            view! { <section class="card"><Who reader=told.reader deletion=told.deletion clip=String::new() /></section> }
                 .into_any()
         }
         Some(Ok(told)) if told.clips.is_empty() => view! {
-            <Who reader=told.reader clip=String::new() />
+            <Who reader=told.reader deletion=told.deletion clip=String::new() />
             <p class="quiet">"Na YouTube sme zatiaľ nezverejnili žiadny klip."</p>
         }
         .into_any(),
-        Some(Ok(Statistics { reader, is_reading, last, clips })) => {
+        Some(Ok(Statistics { reader, is_reading, last, deletion, clips })) => {
             let channel = reader.channel.clone();
             let read = clips.iter().filter_map(|clip| clip.read.clone()).min();
             let read = read.as_deref().map(words::when_of);
@@ -319,7 +321,7 @@ pub fn Overview() -> impl IntoView {
                 lines.into_iter().map(line).collect_view()
             };
             view! {
-                <Who reader clip=String::new() />
+                <Who reader deletion clip=String::new() />
                 <Choice name="Za aký čas" all=&Span::ALL words=Span::name chosen=span />
                 <Choice name="Čo porovnať" all=&Measure::ALL words=Measure::name chosen=measure />
                 <p class="quiet">{move || words::about_numbers(span.get(), read.as_deref(), last, None)}</p>
@@ -327,6 +329,7 @@ pub fn Overview() -> impl IntoView {
             }
             .into_any()
         }
+    }
     };
     view! {
         <a class="back" href="#/">"‹ Všetky klipy"</a>

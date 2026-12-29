@@ -13,10 +13,10 @@ let number = 0;
 
 const toConnectAt = (name: string) => join(process.env.E2E_FOLDER!, 'accounts-to-connect', name);
 
-/** A login to YouTube; the fake knows only `fake-refresh-0`. */
-export const putLogin = (refresh: string) => {
+/** A login to YouTube, usually the one that publishes; there the fake knows only `fake-refresh-0`. */
+export const putLogin = (refresh: string, name = 'youtube') => {
   const { web } = JSON.parse(readFileSync(toConnectAt('youtube-client.json'), 'utf8'));
-  writeFileSync(toConnectAt('youtube.json'), JSON.stringify({ ...web, refresh_token: refresh }));
+  writeFileSync(toConnectAt(`${name}.json`), JSON.stringify({ ...web, refresh_token: refresh }));
 };
 
 /** There nothing is connected any more. */

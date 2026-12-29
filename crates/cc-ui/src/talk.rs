@@ -15,11 +15,15 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::connect::ConnectKey;
+use crate::early::until;
 use crate::notes::new_key;
 use crate::{server, words};
 
 /// So long before it is asked again what came of an answer that is on its way.
 const AGAIN: u32 = 2_000;
+
+/// So many seconds after a press the server lets somebody say that the answer is not there.
+const WAIT: u32 = 10 * 60;
 
 /// An answer in the hands of a person.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -53,7 +57,8 @@ impl Draft {
             Some(Came::Sending) => true,
             _ => return None,
         };
-        Some(Open { key: self.key.clone()?, when: String::new(), is_sending })
+        // Until the server has said how long it is.
+        Some(Open { key: self.key.clone()?, when: String::new(), is_sending, wait: WAIT })
     }
 
     /// What goes out with a press. Nothing when one is on its way or its end is not known: then a
@@ -241,10 +246,19 @@ fn One(
     let can_reply = Memo::new(move |_| thread.with(|thread| thread.can_reply));
     let id = StoredValue::new(first.with_untracked(|first| first.id.clone()));
     let draft = RwSignal::from(expect_context::<Drafts>().of(&id.get_value()));
-    // What was heard here last is the newest. During a press only its key says how it stands.
+    // During a press only its key says how it stands. What was heard here last is the newest, but the
+    // server knows more about the same.
     let open = Memo::new(move |_| {
         let (here, is_busy) = draft.with(|draft| (draft.open(), draft.is_busy));
-        here.or_else(|| thread.with(|thread| thread.open.clone())).filter(|_| !is_busy)
+        let there = thread.with(|thread| thread.open.clone());
+        let is_same = |here: &Open, there: &Open| {
+            here.key == there.key && here.is_sending == there.is_sending
+        };
+        let open = match (here, there) {
+            (Some(here), Some(there)) if is_same(&here, &there) => Some(there),
+            (here, there) => here.or(there),
+        };
+        open.filter(|_| !is_busy)
     });
     let sending = Memo::new(move |_| open.get().filter(|open| open.is_sending).map(|o| o.key));
     Effect::new(move |_| {
@@ -432,6 +446,7 @@ fn OpenAnswer(
         let when = (!when.is_empty()).then(|| words::when_of(&when))?;
         Some(view! { <p class="quiet">{format!("Odoslané {when}.")}</p> })
     };
+    let early = until(Memo::new(move |_| open.with(|open| open.as_ref().map_or(0, |o| o.wait))));
     let is_sending = move || open.with(|open| open.as_ref().is_some_and(|open| open.is_sending));
     view! {
         <Show when=move || open.with(Option::is_some)>
@@ -440,13 +455,16 @@ fn OpenAnswer(
                 fallback=move || view! {
                     <p class="problem" role="alert">{UNKNOWN}</p>
                     {when}
+                    {move || early.get().map(|when| view! { <p>{words::too_early_reply(&when)}</p> })}
                     <div class="keys">
                         <button type="button" class="ws-key" disabled=is_busy on:click=move |_| decide(true)>
                             "Je tam"
                         </button>
-                        <button type="button" class="ws-key" disabled=is_busy on:click=move |_| decide(false)>
-                            "Nie je tam"
-                        </button>
+                        <Show when=move || early.with(Option::is_none)>
+                            <button type="button" class="ws-key" disabled=is_busy on:click=move |_| decide(false)>
+                                "Nie je tam"
+                            </button>
+                        </Show>
                     </div>
                     {move || trouble.get().map(|words| view! { <p class="problem">{words}</p> })}
                 }
