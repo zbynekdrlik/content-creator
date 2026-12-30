@@ -29,6 +29,8 @@ pub struct Config {
     pub clock: Clock,
     /// How often something can go out to one service in a day, when it is not as usual.
     pub most_a_day: Option<u32>,
+    /// The arguments of ffmpeg for a video that a person brings.
+    pub encoder: Vec<String>,
 }
 
 /// The folder that is set by `name`, or the `usual` one in the home.
@@ -122,6 +124,13 @@ impl Config {
             }
             Some(most) => Some(most.parse().map_err(|_| "CC_MOST_A_DAY is no number")?),
         };
+        let encoder = match var("CC_ENCODER") {
+            None => crate::usual_encoder(),
+            Some(_) if stand_in.is_none() => {
+                return Err("CC_ENCODER is only for tests with CC_SERVICES_AT".into());
+            }
+            Some(words) => words.split_whitespace().map(Into::into).collect(),
+        };
         if let Some(privacy) = var("CC_YOUTUBE_PRIVACY") {
             if !["public", "unlisted", "private"].contains(&&*privacy) {
                 return Err(format!("CC_YOUTUBE_PRIVACY cannot be {privacy}"));
@@ -164,6 +173,7 @@ impl Config {
             look_after,
             clock,
             most_a_day,
+            encoder,
         })
     }
 

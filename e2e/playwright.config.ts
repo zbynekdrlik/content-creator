@@ -54,6 +54,8 @@ const server = (port: number, more: Record<string, string>) => ({
     CC_SERVICES_AT: `http://127.0.0.1:${FAKE}`,
     // All tests publish on the same few servers.
     CC_MOST_A_DAY: '1000',
+    // The browser of the tests has no H.264.
+    CC_ENCODER: '-c:v libvpx-vp9 -deadline realtime -cpu-used 8 -c:a libopus',
     ...more,
   },
 });

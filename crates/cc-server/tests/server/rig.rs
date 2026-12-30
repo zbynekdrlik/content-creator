@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use cc_core::{Service, State, Text, api};
 use cc_fake::Fake;
 use cc_publish::{Services, Settings};
-use cc_server::{App, Clips, Clock, Door, Store};
+use cc_server::{App, Clips, Clock, Door, Store, Uploads};
 use jiff::{SignedDuration, Timestamp};
 use reqwest::{Client, Method, StatusCode};
 use serde_json::Value;
@@ -150,7 +150,11 @@ impl Rig {
         let ahead = Arc::new(AtomicI64::new(0));
         let shift = ahead.clone();
         let now = move || now() + SignedDuration::from_secs(shift.load(Ordering::SeqCst));
-        let app = app.with_clock(Clock::new(now, wake));
+        // H.264 on the processor: the machines of the tests have no graphics card.
+        let encoder = ["-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac"];
+        let encoder = encoder.map(Into::into).to_vec();
+        let uploads = Uploads::new(at.join("data/uploads"), at.join("clips"), encoder).unwrap();
+        let app = app.with_clock(Clock::new(now, wake)).with_uploads(uploads);
         let base = listen(app.clone().router(&at.join("page"))).await;
         Self { fake, base, http: Client::new(), app, settings, folder, ahead }
     }

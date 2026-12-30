@@ -11,6 +11,8 @@ mod plan;
 mod server;
 mod statistics;
 mod talk;
+mod together;
+mod upload;
 mod words;
 
 use cc_core::api::{self, Purpose, Returned};
@@ -47,15 +49,28 @@ impl Told {
     }
 }
 
-/// `#/<slug>` is a clip, [`api::OVERVIEW`] the numbers of all, anything else the list. So the phone's
-/// own key "back" works.
+/// `#/<slug>` is a clip, the others are in [`place`]. So the phone's own key "back" works.
 fn slug_in_address() -> Option<String> {
     let hash = window().location().hash().unwrap_or_default();
     hash.strip_prefix("#/").filter(|slug| !slug.is_empty()).map(Into::into)
 }
 
-fn is_overview() -> bool {
-    window().location().hash().is_ok_and(|hash| hash == api::OVERVIEW)
+/// What the address asks for.
+#[derive(Clone, PartialEq)]
+enum Place {
+    List,
+    Overview,
+    Upload,
+    Clip(String),
+}
+
+fn place() -> Place {
+    match (slug_in_address(), window().location().hash().unwrap_or_default().as_str()) {
+        (Some(slug), _) => Place::Clip(slug),
+        (None, api::OVERVIEW) => Place::Overview,
+        (None, upload::ADDRESS) => Place::Upload,
+        (None, _) => Place::List,
+    }
 }
 
 /// What came of connecting YouTube, when the server has just led the person back with it. It is told
@@ -89,9 +104,9 @@ fn Page() -> impl IntoView {
     });
 
     let came = RwSignal::new(returned());
-    let address = RwSignal::new((slug_in_address(), is_overview()));
+    let address = RwSignal::new(place());
     let _ = window_event_listener(leptos::ev::hashchange, move |_| {
-        address.set((slug_in_address(), is_overview()));
+        address.set(place());
         came.set(None);
         window().scroll_to_with_x_and_y(0.0, 0.0);
     });
@@ -112,9 +127,10 @@ fn Page() -> impl IntoView {
         <main>
             {came}
             {move || match address.get() {
-                (_, true) => view! { <statistics::Overview /> }.into_any(),
-                (Some(slug), _) => view! { <clip::ClipPage slug /> }.into_any(),
-                (None, _) => view! { <list::List /> }.into_any(),
+                Place::Overview => view! { <statistics::Overview /> }.into_any(),
+                Place::Upload => view! { <upload::UploadPage /> }.into_any(),
+                Place::Clip(slug) => view! { <clip::ClipPage slug /> }.into_any(),
+                Place::List => view! { <list::List /> }.into_any(),
             }}
         </main>
         <footer>

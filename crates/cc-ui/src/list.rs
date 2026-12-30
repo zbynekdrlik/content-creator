@@ -2,7 +2,7 @@ use cc_core::api;
 use cc_core::plan::PlanState;
 use leptos::prelude::*;
 
-use crate::{Told, notes, plan, statistics, words};
+use crate::{Told, notes, plan, statistics, upload, words};
 
 #[component]
 pub fn List() -> impl IntoView {
@@ -10,7 +10,10 @@ pub fn List() -> impl IntoView {
     view! {
         <header class="top">
             <h1>"Klipy"</h1>
-            {statistics::link()}
+            <nav>
+                {upload::link()}
+                {statistics::link()}
+            </nav>
         </header>
         {move || match told.clips.get() {
             None => view! { <p class="quiet">"Načítava sa…"</p> }.into_any(),

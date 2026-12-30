@@ -9,3 +9,4 @@ mod publish;
 mod replies;
 mod rig;
 mod statistics;
+mod uploads;

@@ -4,6 +4,7 @@ use leptos::prelude::*;
 use crate::card::Card;
 use crate::notes::Notes;
 use crate::talk::Comments;
+use crate::together::{Discard, Together};
 use crate::{Told, statistics};
 
 #[component]
@@ -123,6 +124,7 @@ pub fn ClipPage(slug: String) -> impl IntoView {
                         };
                         is_broken.get().then(|| view! { <p class="problem">{words}</p> })
                     }}
+                    <Together slug=slug.get_value() clip watched is_new has_open_note newest_note />
                     {move || {
                         let cards = services.get().into_iter().map(|service| {
                             let post = Memo::new(move |_| clip.with(|clip| find(clip.as_ref(), service)));
@@ -130,6 +132,7 @@ pub fn ClipPage(slug: String) -> impl IntoView {
                         });
                         cards.collect_view()
                     }}
+                    <Discard slug=slug.get_value() clip />
                 </div>
             </div>
         </Show>

@@ -55,6 +55,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with: { tool: cargo-llvm-cov }
+      - name: ffmpeg, with which the server makes a clip
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends ffmpeg
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo clippy --locked -p cc-ui --target wasm32-unknown-unknown -- -D warnings
       - run: cargo test --locked -p cc-ui

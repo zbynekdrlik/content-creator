@@ -1,6 +1,7 @@
 mod plans;
 mod statistics;
 mod talk;
+mod uploads;
 
 use std::collections::BTreeMap;
 use std::path::Path as FilePath;
@@ -9,15 +10,17 @@ use std::time::{Duration, Instant};
 
 use axum::extract::rejection::QueryRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post, put};
 use axum::{Extension, Json, Router};
 use cc_core::api::{Connection, Purpose, Returned};
+use cc_core::plan::PlanState;
 use cc_core::{
-    NoteState, Service, State as PostState, Text, answer_problem, api, problems, sent_problem,
+    NoteState, Refusal, Service, State as PostState, Text, answer_problem, api, problems,
+    sent_problem,
 };
 use cc_publish::{Done, Failure, NotConnected, Note, Said, Services, Video, Videos, Why};
 use jiff::tz::TimeZone;
@@ -30,7 +33,8 @@ use crate::asks::{Asking, Asks, Stage};
 use crate::clips::Found;
 use crate::connect::{Back, Tries};
 use crate::store::{Attempt, Looked, Of};
-use crate::{Audit, Clips, Clock, Door, Store};
+use crate::uploads::PART;
+use crate::{Audit, Clips, Clock, Door, Store, Uploads};
 use statistics::Board;
 
 /// Something is said on a quiet connection, or Cloudflare ends it after 100 seconds.
@@ -61,6 +65,8 @@ struct Inner {
     asks: Asks,
     board: Board,
     clock: Clock,
+    /// Without it nobody brings a video.
+    uploads: Option<Uploads>,
     /// Where people look at the clock on the wall.
     zone: TimeZone,
     /// Wakes the one that waits for the next plan.
@@ -138,11 +144,23 @@ impl App {
             asks: Asks::default(),
             board: Board::default(),
             clock: Clock::default(),
+            uploads: None,
             zone: zone("Europe/Bratislava")?,
             replanned: Notify::new(),
             changed: broadcast::Sender::new(64),
         };
         Ok(Self(Arc::new(inner)))
+    }
+
+    /// Lets people bring videos.
+    ///
+    /// # Panics
+    /// When the app is in use already.
+    #[must_use]
+    pub fn with_uploads(mut self, uploads: Uploads) -> Self {
+        Arc::get_mut(&mut self.0).expect("only a new app gets a place for uploads").uploads =
+            Some(uploads);
+        self
     }
 
     /// The clock by which plans go out.
@@ -282,6 +300,12 @@ impl App {
             .route("/api/clips/{slug}", get(clip))
             .route("/api/clips/{slug}/video", get(video))
             .route("/api/clips/{slug}/notes", post(send_note))
+            .route("/api/clips/{slug}/discard", post(discard))
+            .route("/api/uploads", post(uploads::begin))
+            .route(
+                "/api/uploads/{id}",
+                get(uploads::far).put(uploads::put).layer(DefaultBodyLimit::max(PART)),
+            )
             .route("/api/clips/{slug}/statistics", get(statistics::of_clip))
             .route("/api/clips/{slug}/comments", get(talk::comments))
             .route("/api/clips/{slug}/comments/reply", post(talk::reply))
@@ -355,6 +379,7 @@ impl App {
                 slug,
                 fingerprint,
                 is_broken: true,
+                can_discard: false,
                 is_gone: false,
                 posts,
                 notes,
@@ -364,10 +389,24 @@ impl App {
             let proposal = file.proposal(service).cloned().unwrap_or_default();
             self.post(Of { clip: &slug, service, proposal: &proposal }, Some(found))
         };
-        let posts = Service::ALL.into_iter().map(post).collect::<Result<_, api::Error>>()?;
+        let posts = Service::ALL.into_iter().map(post).collect::<Result<Vec<_>, api::Error>>()?;
+        let is_waiting = |post: &api::Post| {
+            post.plan.as_ref().is_some_and(|plan| plan.state == PlanState::Waiting)
+        };
+        let is_idle = |post: &api::Post| post.state.edit().is_ok() && !is_waiting(post);
+        let can_discard = file.uploaded && posts.iter().all(is_idle);
         let title = file.title.clone();
         let notes = self.0.store.notes(&slug)?;
-        Ok(api::Clip { title, slug, fingerprint, is_broken: false, is_gone: false, posts, notes })
+        Ok(api::Clip {
+            title,
+            slug,
+            fingerprint,
+            is_broken: false,
+            can_discard,
+            is_gone: false,
+            posts,
+            notes,
+        })
     }
 
     fn post(&self, of: Of, found: Option<&Found>) -> Result<api::Post, api::Error> {
@@ -434,6 +473,7 @@ impl App {
             slug,
             fingerprint: None,
             is_broken: true,
+            can_discard: false,
             is_gone: true,
             posts,
             notes,
@@ -839,6 +879,30 @@ async fn looked(
     app.0.store.looked(&attempt, &who, what, after)?;
     app.tell(&slug);
     app.answer_open(slug).await
+}
+
+/// Takes away a clip that a person has brought and that went nowhere. One that is not from the page
+/// stays whatever anybody asks.
+async fn discard(
+    State(app): State<App>,
+    Extension(Who(who)): Extension<Who>,
+    Path(slug): Path<String>,
+) -> Answer<()> {
+    let of = slug.clone();
+    app.reading(move |app| {
+        let found = app.0.clips.find(&of).ok_or(api::Error::NotFound)?;
+        if !app.shown(&found)?.can_discard {
+            return Err(api::Error::State(Refusal::InUse));
+        }
+        app.0.clips.discard(&found).map_err(|error| {
+            tracing::error!(%error, clip = of, "it cannot be thrown away");
+            api::Error::Server
+        })
+    })
+    .await?;
+    tracing::info!(who, clip = slug, "thrown away");
+    app.tell(&slug);
+    Ok(Json(()))
 }
 
 async fn already(

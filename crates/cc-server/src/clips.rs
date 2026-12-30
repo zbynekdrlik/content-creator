@@ -3,7 +3,8 @@ use std::time::SystemTime;
 
 use cc_core::{ClipFile, is_slug};
 
-/// The folder with the finished clips, one folder for each. It is only read.
+/// The folder with the finished clips, one folder for each. Only what a person has brought is ever
+/// taken away.
 pub struct Clips(PathBuf);
 
 /// A clip that is there. `file` is nothing when `clip.json` cannot be read.
@@ -33,6 +34,19 @@ impl Clips {
         }
         found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.slug.cmp(&b.1.slug)));
         Ok(found.into_iter().map(|(_, clip)| clip).collect())
+    }
+
+    /// Takes the folder of a clip that a person has brought out of the way, and then away.
+    ///
+    /// # Errors
+    /// When the clip is not of that kind, or the folder cannot be changed.
+    pub fn discard(&self, found: &Found) -> std::io::Result<()> {
+        if !found.file.as_ref().is_some_and(|file| file.uploaded) {
+            return Err(std::io::Error::other("this clip was not brought by a person"));
+        }
+        let gone = self.0.join(format!(".gone-{}", found.slug));
+        std::fs::rename(self.0.join(&found.slug), &gone)?;
+        std::fs::remove_dir_all(gone)
     }
 
     #[must_use]
