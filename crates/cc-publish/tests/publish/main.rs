@@ -383,6 +383,18 @@ async fn instagram_takes_a_clip_as_long_as_ours() {
     }
 }
 
+/// As `airuleset.py share --public` says it.
+#[tokio::test]
+async fn words_behind_the_public_address_are_no_part_of_it() {
+    let mut rig = Rig::new().await;
+    let told = "a line before\nhttps://files.invalid%s   [platí 14 dní]\n";
+    let share = vec!["printf".into(), told.into()];
+    let settings = Settings { share, ..rig.settings.clone() };
+    rig.services = Services::new(Some(rig.folder.path().into()), settings).unwrap();
+    rig.press(Service::Instagram).await.unwrap();
+    rig.is_out_once(Service::Instagram);
+}
+
 /// Instagram gets the video from an address, and without one nothing begins.
 #[tokio::test]
 async fn without_a_public_address_nothing_goes_to_instagram() {
