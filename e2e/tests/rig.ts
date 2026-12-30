@@ -32,11 +32,11 @@ export const removeLogins = () => {
   for (const name of ['youtube', 'youtube-read', 'youtube-comments']) rmSync(toConnectAt(`${name}.json`), { force: true });
 };
 
-export const SERVICES = ['instagram', 'facebook', 'youtube', 'tiktok'] as const;
+export const SERVICES = ['instagram', 'facebook', 'facebook2', 'youtube', 'tiktok'] as const;
 /** What else the fake plays. */
 const OTHERS = ['google', 'youtube-read', 'youtube-comments'] as const;
 type Service = (typeof SERVICES)[number];
-const NAMES = { instagram: 'Instagram', facebook: 'Facebook', youtube: 'YouTube Shorts', tiktok: 'TikTok' };
+const NAMES = { instagram: 'Instagram', facebook: 'Facebook', facebook2: 'Facebook – druhá stránka', youtube: 'YouTube Shorts', tiktok: 'TikTok' };
 
 /** A clip that no other test knows, so each begins with a draft. */
 export class Clip {
@@ -50,6 +50,7 @@ export class Clip {
     const { folder } = this;
     mkdirSync(folder);
     const text = `Popis ${this.slug} #viera #nádej`;
+    // The second page on Facebook begins with the text of the first.
     const texts = { instagram: { text }, facebook: { text }, youtube: { title: `Názov ${this.slug}`, text }, tiktok: { text } };
     writeFileSync(join(folder, 'clip.json'), JSON.stringify({ title: this.title, texts }));
     copyFileSync(join(process.env.E2E_FOLDER!, 'test.mp4'), this.video);

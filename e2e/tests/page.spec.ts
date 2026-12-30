@@ -89,8 +89,8 @@ test('without an account the key is off, and the clip can be taken by hand', asy
   await page.goto(`${withoutAccounts}/#/${clip.slug}`);
   for (const service of SERVICES) {
     const card = clip.card(service);
-    if (service === 'facebook') {
-      await expect(card.getByText('Na Facebook sa video nahráva ručne')).toBeVisible();
+    if (service === 'facebook' || service === 'facebook2') {
+      await expect(card.getByText(/^Na Facebook.* sa video nahráva ručne/)).toBeVisible();
       await expect(card.getByText('Nahráva sa ručne', { exact: true })).toBeVisible();
       await expect(card.getByRole('button', { name: 'Zverejniť' })).toHaveCount(0);
     } else {

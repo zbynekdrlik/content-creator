@@ -358,7 +358,7 @@ impl App {
             });
         };
         let post = |service: Service| {
-            let proposal = file.texts.get(&service).cloned().unwrap_or_default();
+            let proposal = file.proposal(service).cloned().unwrap_or_default();
             self.post(Of { clip: &slug, service, proposal: &proposal }, Some(found))
         };
         let posts = Service::ALL.into_iter().map(post).collect::<Result<_, api::Error>>()?;
@@ -453,7 +453,7 @@ impl App {
         let service = Service::from_key(service).ok_or(api::Error::NotFound)?;
         let found = self.0.clips.find(slug).ok_or(api::Error::NotFound)?;
         let file = found.file.as_ref().ok_or(api::Error::NotFound)?;
-        let proposal = file.texts.get(&service).cloned().unwrap_or_default();
+        let proposal = file.proposal(service).cloned().unwrap_or_default();
         Ok((found, service, proposal))
     }
 

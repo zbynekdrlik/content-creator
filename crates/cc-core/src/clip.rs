@@ -8,13 +8,16 @@ use serde::{Deserialize, Serialize};
 pub enum Service {
     Instagram,
     Facebook,
+    /// Another page, with a login, a text and a plan of its own.
+    Facebook2,
     Youtube,
     Tiktok,
 }
 
 impl Service {
     /// In the order of the page.
-    pub const ALL: [Self; 4] = [Self::Instagram, Self::Facebook, Self::Youtube, Self::Tiktok];
+    pub const ALL: [Self; 5] =
+        [Self::Instagram, Self::Facebook, Self::Facebook2, Self::Youtube, Self::Tiktok];
 
     /// As it is written in addresses, in the database and in `clip.json`.
     #[must_use]
@@ -22,6 +25,7 @@ impl Service {
         match self {
             Self::Instagram => "instagram",
             Self::Facebook => "facebook",
+            Self::Facebook2 => "facebook2",
             Self::Youtube => "youtube",
             Self::Tiktok => "tiktok",
         }
@@ -37,9 +41,16 @@ impl Service {
         match self {
             Self::Instagram => "Instagram",
             Self::Facebook => "Facebook",
+            Self::Facebook2 => "Facebook – druhá stránka",
             Self::Youtube => "YouTube Shorts",
             Self::Tiktok => "TikTok",
         }
+    }
+
+    /// Whether it is a page on Facebook.
+    #[must_use]
+    pub const fn is_facebook(self) -> bool {
+        matches!(self, Self::Facebook | Self::Facebook2)
     }
 
     /// Only YouTube has a title beside the text.
@@ -74,12 +85,23 @@ pub struct Text {
 /// ```
 ///
 /// The texts are the first proposal. What a person saves on the page is kept in the database, and
-/// this file is never written by the server. A service that is left out begins with an empty text.
+/// this file is never written by the server. A service that is left out begins with an empty text,
+/// and the second page on Facebook with the text of the first.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClipFile {
     pub title: String,
     #[serde(default)]
     pub texts: BTreeMap<Service, Text>,
+}
+
+impl ClipFile {
+    /// The text that a clip begins with on a service, if there is one.
+    #[must_use]
+    pub fn proposal(&self, service: Service) -> Option<&Text> {
+        let of_first = || self.texts.get(&Service::Facebook);
+        let own = self.texts.get(&service);
+        if service == Service::Facebook2 { own.or_else(of_first) } else { own }
+    }
 }
 
 /// What an account is called, from the end of its address: "https://example.org/@name" is "@name".
@@ -111,6 +133,21 @@ mod tests {
         assert_eq!(file.texts[&Service::Youtube].title, "T");
         assert_eq!(file.texts[&Service::Tiktok], Text { title: String::new(), text: "#a".into() });
         assert!(!file.texts.contains_key(&Service::Instagram));
+    }
+
+    #[test]
+    fn the_second_page_begins_with_the_text_of_the_first() {
+        let read = |texts: &str| -> ClipFile {
+            serde_json::from_str(&format!(r#"{{"title":"T","texts":{{{texts}}}}}"#)).unwrap()
+        };
+        let text = |file: &ClipFile, service| file.proposal(service).map(|t| t.text.clone());
+        let first = read(r#""facebook":{"text":"prvá"}"#);
+        assert_eq!(text(&first, Service::Facebook2).as_deref(), Some("prvá"));
+        assert_eq!(text(&first, Service::Instagram), None);
+        let both = read(r#""facebook":{"text":"prvá"},"facebook2":{"text":"druhá"}"#);
+        assert_eq!(text(&both, Service::Facebook2).as_deref(), Some("druhá"));
+        let second = read(r#""facebook2":{"text":"druhá"}"#);
+        assert_eq!(text(&second, Service::Facebook), None);
     }
 
     #[test]

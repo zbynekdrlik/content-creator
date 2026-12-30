@@ -91,8 +91,9 @@ impl Publish for Facebook<'_> {
             Err(trouble) => return trouble.into(),
         };
         if status.json()["status"]["publishing_phase"]["publish_status"] == "published" {
-            // The guide names no address of the reel; the page has that of the account.
-            return Look::Out(Done { link: None, note: None, answer: status.told() });
+            // The guide names no address; this is that of the first real one, of 30.12.2026.
+            let link = Some(format!("https://www.facebook.com/reel/{video}/"));
+            return Look::Out(Done { link, note: None, answer: status.told() });
         }
         NotOut::facebook(&status).map_or_else(|| Look::Open(status.told()), Look::Not)
     }

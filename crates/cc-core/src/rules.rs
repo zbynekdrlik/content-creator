@@ -75,7 +75,7 @@ pub fn counts(service: Service, text: &Text) -> Vec<Count> {
             Count { what: "Hashtagy", is: marked(&text.text, '#'), most: 30 },
             Count { what: "Označenia @", is: marked(&text.text, '@'), most: 20 },
         ],
-        Service::Facebook => Vec::new(),
+        Service::Facebook | Service::Facebook2 => Vec::new(),
         Service::Youtube => vec![
             Count { what: "Znaky v názve", is: text.title.chars().count(), most: 100 },
             Count { what: "Znaky v popise", is: letters, most: 5000 },
