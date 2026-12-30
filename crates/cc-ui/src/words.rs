@@ -315,7 +315,7 @@ pub fn when_of(utc: &str) -> String {
 pub const fn open(service: Service) -> &'static str {
     match service {
         Service::Instagram => "Otvoriť na Instagrame",
-        Service::Facebook => "Otvoriť na Facebooku",
+        Service::Facebook | Service::Facebook2 => "Otvoriť na Facebooku",
         Service::Youtube => "Otvoriť na YouTube",
         Service::Tiktok => "Otvoriť na TikToku",
     }

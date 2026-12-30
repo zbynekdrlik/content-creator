@@ -72,7 +72,7 @@ impl Rig {
         match service {
             Service::Youtube => assert_eq!(out[0].title, "Názov 🚗"),
             Service::Tiktok => return assert_eq!(out[0].text, ""),
-            Service::Instagram | Service::Facebook => {}
+            Service::Instagram | Service::Facebook | Service::Facebook2 => {}
         }
         assert_eq!(out[0].text, "Popis & #viera\nriadok");
     }
@@ -83,7 +83,8 @@ async fn it_goes_out_as_it_is() {
     for (service, link, note) in [
         (Service::Youtube, Some("https://www.youtube.com/shorts/video0"), None),
         (Service::Instagram, Some("https://www.instagram.com/reel/fake0/"), None),
-        (Service::Facebook, None, None),
+        (Service::Facebook, Some("https://www.facebook.com/reel/v0/"), None),
+        (Service::Facebook2, Some("https://www.facebook.com/reel/v0/"), None),
         (Service::Tiktok, None, Some(Note::InInbox)),
     ] {
         let rig = Rig::new().await;
@@ -91,6 +92,16 @@ async fn it_goes_out_as_it_is() {
         assert_eq!((done.link.as_deref(), done.note), (link, note));
         rig.is_out_once(service);
     }
+}
+
+#[tokio::test]
+async fn each_page_on_facebook_has_its_own_login() {
+    let rig = Rig::new().await;
+    std::fs::remove_file(rig.folder.path().join("facebook.json")).unwrap();
+    assert!(rig.press(Service::Facebook).await.unwrap_err().is_certain());
+    assert_eq!(rig.fake.published(), []);
+    rig.press(Service::Facebook2).await.unwrap();
+    rig.is_out_once(Service::Facebook2);
 }
 
 #[tokio::test]
@@ -213,18 +224,18 @@ async fn an_account_counts_when_its_file_can_be_read() {
     let settings = Settings::all_at("http://127.0.0.1:9");
     let services = Services::new(Some(folder.path().into()), settings.clone()).unwrap();
     let connected = |services: &Services| Service::ALL.map(|s| services.connection(s));
-    assert_eq!(connected(&services), [None, ByHand, None, None]);
+    assert_eq!(connected(&services), [None, ByHand, ByHand, None, None]);
     cc_fake::connect(folder.path()).unwrap();
     // Facebook is off although its login is there.
-    assert_eq!(connected(&services), [Ready, ByHand, Ready, Ready]);
+    assert_eq!(connected(&services), [Ready, ByHand, ByHand, Ready, Ready]);
     std::fs::write(folder.path().join("youtube.json"), "{").unwrap();
-    assert_eq!(connected(&services), [Ready, ByHand, None, Ready]);
+    assert_eq!(connected(&services), [Ready, ByHand, ByHand, None, Ready]);
     assert_eq!(
         connected(&Services::new(Option::None, settings).unwrap()),
-        [None, ByHand, None, None]
+        [None, ByHand, ByHand, None, None]
     );
     let video = Videos::default().open(&folder.path().join("youtube.json")).unwrap();
-    for service in [Service::Youtube, Service::Facebook] {
+    for service in [Service::Youtube, Service::Facebook, Service::Facebook2] {
         let result = services.publish(service, &video, &Text::default(), &|_| Ok(())).await;
         assert!(result.unwrap_err().is_certain());
     }

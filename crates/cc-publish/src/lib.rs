@@ -282,7 +282,7 @@ pub struct Services {
     http: reqwest::Client,
     /// One clip at a time to each. TikTok gives a new login at every use, so two at once would
     /// take it from each other.
-    busy: [Mutex<()>; 4],
+    busy: [Mutex<()>; Service::ALL.len()],
     /// The logins that were refused for their permissions, by the time they were written.
     refused: std::sync::Mutex<BTreeMap<Service, (Option<SystemTime>, Why)>>,
     /// The logins that do not count any more at the service itself, the same way.
@@ -309,7 +309,7 @@ macro_rules! with_client {
                 let $client = instagram::Instagram(meta::Graph::new($tools, account, written));
                 $run
             }
-            Service::Facebook => {
+            Service::Facebook | Service::Facebook2 => {
                 let (account, written) = accounts.read_at($service).ok_or_else(gone)?;
                 let $client = facebook::Facebook(meta::Graph::new($tools, account, written));
                 $run
@@ -454,7 +454,7 @@ impl Services {
     /// How it stands with the account.
     #[must_use]
     pub fn connection(&self, service: Service) -> Connection {
-        if service == Service::Facebook && !self.settings.is_facebook_on {
+        if service.is_facebook() && !self.settings.is_facebook_on {
             return Connection::ByHand;
         }
         if !self.accounts.is_there(service) {

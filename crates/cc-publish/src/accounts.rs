@@ -17,7 +17,7 @@ pub struct Google {
     pub refresh_token: String,
 }
 
-/// `instagram.json` and `facebook.json`
+/// `instagram.json`, `facebook.json` and `facebook2.json`
 #[derive(Deserialize)]
 pub struct Meta {
     /// The number of the Instagram account or of the Facebook page, not its name.
@@ -92,7 +92,9 @@ impl Accounts {
     pub fn is_there(&self, service: Service) -> bool {
         match service {
             Service::Youtube => self.read::<Google>(service).is_some(),
-            Service::Instagram | Service::Facebook => self.read::<Meta>(service).is_some(),
+            Service::Instagram | Service::Facebook | Service::Facebook2 => {
+                self.read::<Meta>(service).is_some()
+            }
             Service::Tiktok => self.read::<Tiktok>(service).is_some(),
         }
     }

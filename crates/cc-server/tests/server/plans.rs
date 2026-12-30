@@ -761,3 +761,26 @@ async fn a_note_in_the_moment_of_the_press_is_before_or_after_it() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_plan_for_the_second_page_goes_out_with_the_text_of_the_first() {
+    let rig = Rig::new().await;
+    rig.app.begin_plans();
+    let video = rig.folder.path().join("clips").join(CLIP).join("clip.mp4");
+    std::fs::write(video, cc_fake::video(60, 1000)).unwrap();
+    let clip = rig.ask(Method::GET, &format!("/api/clips/{CLIP}"), &json!(null)).await.1;
+    let post = rig.post(Service::Facebook2).await;
+    assert_eq!(post.text.text, proposal().text);
+    let mut body = wish(wall(HOUR));
+    body["seen"] = json!(post.text);
+    body["fingerprint"] = clip["fingerprint"].clone();
+    let at = format!("/api/clips/{CLIP}/facebook2/plan");
+    let (status, told) = rig.ask(Method::POST, &at, &body).await;
+    assert_eq!(status, StatusCode::OK, "{told}");
+    go(&rig, HOUR + 60);
+    let is_out = async || rig.post(Service::Facebook2).await.state == State::Published;
+    until("the plan is out", is_out).await;
+    let out = rig.fake.published();
+    assert_eq!((out.len(), out[0].service, &out[0].text), (1, "facebook2", &proposal().text));
+    assert_eq!(rig.post(Service::Facebook).await.state, State::Draft);
+}

@@ -79,7 +79,7 @@ export default defineConfig({
       CC_LOOK_AFTER_SECONDS: '4',
       CC_CLOCK_AHEAD: process.env.E2E_AHEAD,
       ...Object.fromEntries(
-        ['instagram', 'facebook', 'youtube', 'tiktok'].map((service) => [
+        ['instagram', 'facebook', 'facebook2', 'youtube', 'tiktok'].map((service) => [
           `CC_ADDRESS_${service.toUpperCase()}`,
           `https://example.org/@ucet-${service}`,
         ]),

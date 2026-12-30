@@ -1,14 +1,14 @@
 import { rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, test } from './rig';
+import { SERVICES, expect, test } from './rig';
 
 const size = () => statSync(join(process.env.E2E_FOLDER!, 'test.mp4')).size;
 
 for (const [service, link] of [
   ['youtube', /^https:\/\/www\.youtube\.com\/shorts\//],
   ['instagram', /^https:\/\/www\.instagram\.com\/reel\//],
-  // Facebook tells no address of the reel, so there is only that of the account.
-  ['facebook', undefined],
+  ['facebook', /^https:\/\/www\.facebook\.com\/reel\//],
+  ['facebook2', /^https:\/\/www\.facebook\.com\/reel\//],
 ] as const) {
   test(`a press publishes on ${service} exactly once`, async ({ page, clip }) => {
     await clip.behave(service, 'slow');
@@ -18,15 +18,17 @@ for (const [service, link] of [
     await expect(card.getByText('Zverejňuje sa…')).toBeVisible();
     await expect(card.getByText('Zverejnené', { exact: true })).toBeVisible({ timeout: 15_000 });
     const open = card.getByRole('link', { name: /^Otvoriť na/ });
-    if (link) await expect(open).toHaveAttribute('href', link);
-    else await expect(open).toHaveCount(0);
+    await expect(open).toHaveAttribute('href', link);
     await expect(card.getByRole('button', { name: 'Zverejniť' })).toHaveCount(0);
     await expect(card.getByLabel('Popis')).not.toBeEditable();
     const out = await clip.published(service);
     expect(out).toEqual([
       expect.objectContaining({ text: `Popis ${clip.slug} #viera #nádej`, size: size() }),
     ]);
-    // Nothing else went with it.
+    // Nothing else went with it, not to the other page on Facebook either.
+    for (const other of SERVICES) {
+      if (other !== service && other !== 'tiktok') expect(await clip.published(other)).toHaveLength(0);
+    }
     await expect(clip.card('tiktok').getByText('Čaká na zverejnenie')).toBeVisible();
 
     await page.reload();

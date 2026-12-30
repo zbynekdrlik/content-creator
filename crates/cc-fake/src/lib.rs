@@ -203,6 +203,8 @@ const TOKEN: &str = "fake-access";
 const APP: &str = "fake-app";
 const APP_WORD: &str = "fake-app-word";
 const ACCOUNT: &str = "1789";
+/// The other page on Facebook.
+const ACCOUNT_2: &str = "1790";
 
 /// A login to YouTube that may do more than publish; [`Mode::TooMuch`] makes every login so.
 pub const WIDE_LOGIN: &str = "fake-refresh-wide";
@@ -236,9 +238,12 @@ pub fn connect(folder: &FilePath) -> std::io::Result<()> {
     let meta = json!({ "account_id": ACCOUNT, "access_token": TOKEN,
         "app_id": APP, "app_secret": APP_WORD });
     std::fs::write(folder.join("instagram.json"), meta.to_string())?;
-    let meta = json!({ "account_id": ACCOUNT, "access_token": format!("{TOKEN}-facebook"),
-        "app_id": APP, "app_secret": APP_WORD });
-    std::fs::write(folder.join("facebook.json"), meta.to_string())
+    for (service, page) in PAGES {
+        let meta = json!({ "account_id": page, "access_token": format!("{TOKEN}-{service}"),
+            "app_id": APP, "app_secret": APP_WORD });
+        std::fs::write(folder.join(format!("{service}.json")), meta.to_string())?;
+    }
+    Ok(())
 }
 
 /// Writes the login that only reads YouTube.
@@ -293,10 +298,22 @@ fn hang_up() -> Response {
     std::panic::resume_unwind(Box::new("the fake hangs up"))
 }
 
-fn is_in(headers: &HeaderMap, kind: &str) -> bool {
+fn token_in<'a>(headers: &'a HeaderMap, kind: &str) -> Option<&'a str> {
     let given = headers.get(header::AUTHORIZATION).and_then(|given| given.to_str().ok());
-    let token = given.and_then(|given| given.strip_prefix(kind)?.strip_prefix(' '));
-    token.is_some_and(|token| token == TOKEN || token == format!("{TOKEN}-facebook"))
+    given.and_then(|given| given.strip_prefix(kind)?.strip_prefix(' '))
+}
+
+fn is_in(headers: &HeaderMap, kind: &str) -> bool {
+    token_in(headers, kind) == Some(TOKEN) || page_in(headers, kind).is_some()
+}
+
+/// The pages on Facebook, each with a token of its own: `<TOKEN>-<service>`.
+const PAGES: [(&str, &str); 2] = [("facebook", ACCOUNT), ("facebook2", ACCOUNT_2)];
+
+/// Which page the token is of: its service and its number.
+fn page_in(headers: &HeaderMap, kind: &str) -> Option<(&'static str, &'static str)> {
+    let of = token_in(headers, kind)?.strip_prefix(TOKEN)?.strip_prefix('-')?;
+    PAGES.into_iter().find(|(service, _)| *service == of)
 }
 
 fn text_of<'a>(headers: &'a HeaderMap, name: &str) -> &'a str {
@@ -578,7 +595,7 @@ async fn meta_told(
         return graph_error(100, "no such token");
     };
     // One login of a system user for both, with what the real one had on 29.12.2026.
-    let service = if service == "-facebook" { "facebook" } else { "instagram" };
+    let service = service.strip_prefix('-').unwrap_or("instagram");
     let mut scopes = GRANTED_BY_META.to_vec();
     let mode = fake.mode(service).await;
     if mode.is_too_much() {
@@ -1076,7 +1093,7 @@ async fn instagram_look(
         return graph_error(190, "no token");
     }
     if let Some(id) = node.strip_prefix('v') {
-        return facebook_look(&fake, id).await;
+        return facebook_look(&fake, &headers, id).await;
     }
     if let Some(id) = node.strip_prefix('m') {
         return Json(json!({ "permalink": format!("https://www.instagram.com/reel/fake{id}/") }))
@@ -1114,11 +1131,14 @@ async fn facebook_begin_or_end(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let mode = fake.mode("facebook").await;
-    if !is_in(&headers, "Bearer") || mode == Mode::LoggedOut {
+    let Some((service, number)) = page_in(&headers, "Bearer") else {
+        return graph_error(190, "no token of a page");
+    };
+    let mode = fake.mode(service).await;
+    if mode == Mode::LoggedOut {
         return graph_error(190, "the token is over");
     }
-    if page != ACCOUNT {
+    if page != number {
         return graph_error(100, "no such page");
     }
     if serde_json::from_slice::<Value>(&body).is_ok_and(|start| start["upload_phase"] == "start") {
@@ -1144,7 +1164,7 @@ async fn facebook_begin_or_end(
     }
     // It takes the video and finds only later that it cannot work with it.
     if mode != Mode::Partly {
-        fake.put_out("facebook", id);
+        fake.put_out(service, id);
     }
     if matches!(mode, Mode::Lost | Mode::LostButTold) {
         return hang_up();
@@ -1161,11 +1181,13 @@ async fn facebook_bytes(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let is_right = is_in(&headers, "OAuth")
-        && text_of(&headers, "content-type") == "application/octet-stream"
+    let Some((service, _)) = page_in(&headers, "OAuth") else {
+        return graph_error(190, "no token of a page");
+    };
+    let is_right = text_of(&headers, "content-type") == "application/octet-stream"
         && text_of(&headers, "offset") == "0"
         && text_of(&headers, "file_size") == body.len().to_string();
-    let mode = fake.mode("facebook").await;
+    let mode = fake.mode(service).await;
     if mode == Mode::Half {
         return hang_up();
     }
@@ -1179,11 +1201,14 @@ async fn facebook_bytes(
     Json(json!({ "success": true })).into_response()
 }
 
-async fn facebook_look(fake: &Fake, id: &str) -> Response {
+async fn facebook_look(fake: &Fake, headers: &HeaderMap, id: &str) -> Response {
+    let Some((service, _)) = page_in(headers, "Bearer") else {
+        return graph_error(190, "no token of a page");
+    };
     let Some((_, _, is_out)) = id.parse().ok().and_then(|id| fake.how_far(id)) else {
         return graph_error(100, "no such video");
     };
-    let status = match fake.mode("facebook").await {
+    let status = match fake.mode(service).await {
         Mode::Partly => json!({ "video_status": "error", "processing_phase":
             { "status": "error", "error": { "message": "Resolution too low." } } }),
         mode if is_out && !matches!(mode, Mode::Lost | Mode::ErrorAndLost) => {

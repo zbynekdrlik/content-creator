@@ -118,7 +118,7 @@ impl App {
     fn of_plan(&self, plan: &Plan) -> (Option<Found>, Text) {
         let found = self.0.clips.find(&plan.clip);
         let file = found.as_ref().and_then(|found| found.file.as_ref());
-        let proposal = file.and_then(|file| file.texts.get(&plan.service)).cloned();
+        let proposal = file.and_then(|file| file.proposal(plan.service)).cloned();
         (found, proposal.unwrap_or_default())
     }
 
