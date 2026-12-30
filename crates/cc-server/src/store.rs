@@ -469,6 +469,21 @@ impl Store {
         })
     }
 
+    /// The clip is out by another way, so nothing of ours goes there any more. Nothing is sent.
+    ///
+    /// # Errors
+    /// When it went out from here or may have, a plan waits, or there was another press since.
+    pub fn already_out(&self, of: Of, who: &str, attempt: i64) -> Result<Row, api::Error> {
+        self.change(of, About::Attempt(attempt), who, "looked: is out by another way", |row, db| {
+            plans::is_free(db, of)?;
+            let state = row.state.already_out().map_err(api::Error::State)?;
+            let text = std::mem::take(&mut row.text);
+            *row =
+                Row { state, text, by_hand: true, decided: Some(now()), attempt, ..Row::default() };
+            Ok(())
+        })
+    }
+
     /// "It is there" was a mistake.
     ///
     /// # Errors

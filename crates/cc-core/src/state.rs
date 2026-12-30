@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 ///   ^                  ├────────> Failed ──press──> Publishing
 ///   └──"not there"── Unknown <──"it is there", and back──> Published
 /// ```
+///
+/// Draft and Failed also become Published when a person says that it is out by another way.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum State {
@@ -103,6 +105,17 @@ impl State {
         }
     }
 
+    /// A person says that the clip is out by another way, as by hand in the app of the service.
+    ///
+    /// # Errors
+    /// When it went out from here, or may have.
+    pub const fn already_out(self) -> Result<Self, Refusal> {
+        match self.edit() {
+            Ok(()) => Ok(Self::Published),
+            Err(refusal) => Err(refusal),
+        }
+    }
+
     /// A person takes back "it is there". What the service itself said stays.
     ///
     /// # Errors
@@ -132,6 +145,7 @@ mod tests {
     fn what_can_be_pressed_can_be_edited() {
         for state in State::ALL {
             assert_eq!(state.press().err(), state.edit().err());
+            assert_eq!(state.press().err(), state.already_out().err());
         }
     }
 

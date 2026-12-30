@@ -220,6 +220,13 @@ pub struct Looked {
     pub is_silent: bool,
 }
 
+/// `POST /api/clips/{slug}/{service}/already`: the clip is out by another way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Already {
+    /// The one that the person was shown.
+    pub attempt: i64,
+}
+
 /// `POST /api/clips/{slug}/{service}/take-back`
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TakeBack {

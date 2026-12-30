@@ -558,3 +558,33 @@ async fn an_answer_that_came_too_late_is_asked_for_anew() {
     let post = rig.post(Service::Youtube).await;
     assert_eq!((post.state, post.by_hand), (State::Published, false));
 }
+
+#[tokio::test]
+async fn what_is_out_by_another_way_does_not_go_out_again() {
+    let rig = Rig::new().await;
+    let tiktok = Service::Tiktok;
+    let at = format!("/api/clips/{CLIP}/tiktok");
+    let say = async |what: &str| {
+        rig.ask(Method::POST, &format!("{at}/{what}"), &json!({ "attempt": 0 })).await.0
+    };
+    assert_eq!(say("already").await, StatusCode::OK);
+    let post = rig.post(tiktok).await;
+    assert_eq!((post.state, post.by_hand, post.text), (State::Published, true, of(tiktok)));
+    let (_, told) = rig.press(tiktok, &of(tiktok)).await;
+    assert_eq!(why(told), api::Error::State(Refusal::AlreadyPublished));
+    assert_eq!(say("already").await, StatusCode::CONFLICT);
+    assert_eq!(rig.fake.calls(), Vec::<String>::new());
+
+    // A mistake: it is looked at once more, and then it can go out.
+    assert_eq!(say("take-back").await, StatusCode::OK);
+    let not_there = json!({ "is_there": false, "attempt": 0 });
+    let (status, _) = rig.ask(Method::POST, &format!("{at}/looked"), &not_there).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(rig.press(tiktok, &of(tiktok)).await.0, StatusCode::OK);
+    assert_eq!(rig.result(tiktok).await.state, State::Published);
+    assert_eq!(rig.fake.published().len(), 1);
+    // What went out from here is not said by a person.
+    let old = rig.ask(Method::POST, &format!("{at}/already"), &json!({ "attempt": 1 })).await.0;
+    assert_eq!(old, StatusCode::CONFLICT);
+    assert!(!rig.post(tiktok).await.by_hand);
+}

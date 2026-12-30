@@ -299,6 +299,16 @@ pub fn Card(
         });
     };
 
+    let already = move |_| {
+        let attempt = attempt.get_untracked();
+        if !begin() {
+            return;
+        }
+        spawn_local(async move {
+            answered(server::already(&slug.get_value(), service, attempt).await);
+        });
+    };
+
     let take_back = move |_| {
         let attempt = attempt.get_untracked();
         if !begin() {
@@ -502,6 +512,18 @@ pub fn Card(
                     </div>
                 </Show>
                 {choose}
+                <p class="quiet">"Zverejnili ste ho inak, napríklad ručne v aplikácii?"</p>
+                <div class="keys">
+                    // A text that is not saved would be lost.
+                    <button
+                        type="button"
+                        class="ws-key"
+                        disabled=move || is_busy.get() || is_changed.get() || choosing.get().is_some()
+                        on:click=already
+                    >
+                        "Už je tam zverejnené"
+                    </button>
+                </div>
                 // Below the key, so that the second click of a nervous finger does not say yes.
                 <Show when=move || is_asked.get()>
                     <p role="alert">
