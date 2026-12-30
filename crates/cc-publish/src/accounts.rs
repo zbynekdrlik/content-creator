@@ -28,12 +28,11 @@ pub struct Meta {
     pub app_secret: String,
 }
 
-/// `tiktok.json`
-#[derive(Serialize, Deserialize)]
-pub struct Tiktok {
-    pub client_key: String,
-    pub client_secret: String,
-    pub refresh_token: String,
+/// `tiktok.json`, the key to Zernio and the number that TikTok's account has there.
+#[derive(Deserialize)]
+pub struct Zernio {
+    pub account_id: String,
+    pub api_key: String,
 }
 
 /// The folder with the logins, a file for each service. It is read at every use, so an account
@@ -95,7 +94,7 @@ impl Accounts {
             Service::Instagram | Service::Facebook | Service::Facebook2 => {
                 self.read::<Meta>(service).is_some()
             }
-            Service::Tiktok => self.read::<Tiktok>(service).is_some(),
+            Service::Tiktok => self.read::<Zernio>(service).is_some(),
         }
     }
 
@@ -110,21 +109,6 @@ impl Accounts {
 
     pub fn written_file(&self, name: &str) -> Option<SystemTime> {
         std::fs::metadata(self.0.as_ref()?.join(name)).ok()?.modified().ok()
-    }
-
-    /// Writes a login that has come from the one of `written`, and says when. Not when somebody has
-    /// connected the account anew meanwhile: that login is the one that counts.
-    pub fn renew(
-        &self,
-        service: Service,
-        written: SystemTime,
-        account: &impl Serialize,
-    ) -> std::io::Result<SystemTime> {
-        if self.written(service) != Some(written) {
-            return Err(std::io::Error::other("the account was connected anew meanwhile"));
-        }
-        self.keep(service, account)?;
-        self.written(service).ok_or_else(|| std::io::ErrorKind::NotFound.into())
     }
 
     pub fn keep(&self, service: Service, account: &impl Serialize) -> std::io::Result<()> {

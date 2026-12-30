@@ -102,10 +102,9 @@ export class Clip {
   /** What is out of this clip on the fake services. */
   async published(service: Service): Promise<{ title: string; text: string; size: number }[]> {
     const all = await (await this.page.request.get(`${fake}/fake/published`)).json();
-    // TikTok gets no text, so all of its videos look the same: its tests compare numbers.
     return all.filter(
       (p: { service: string; text: string }) =>
-        p.service === service && (service === 'tiktok' || p.text.includes(this.slug)),
+        p.service === service && p.text.includes(this.slug),
     );
   }
 

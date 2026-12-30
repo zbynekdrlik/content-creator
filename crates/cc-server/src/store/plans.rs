@@ -7,7 +7,9 @@ use cc_core::{Refusal, Service, Text, api};
 use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension as _, Row as Line, TransactionBehavior, params};
 
-use super::{A_DAY, About, Of, Row, Store, all_notes_seen, begin_attempt, broken, read};
+use super::{
+    A_DAY, About, Of, Row, Store, all_notes_seen, begin_attempt, broken, not_too_many, read,
+};
 
 /// What a person has planned.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -299,6 +301,7 @@ impl Store {
                 return Err(api::Error::State(Refusal::OpenNote));
             }
             begin_attempt(row, &plan.text)?;
+            not_too_many(db, of.service, self.most_a_day)?;
             end(db, &plan, "begun", None, row.attempt + 1, now)
                 .and_then(|()| audit(db, &plan, "server", "plan: begun", None))
                 .map_err(|e| broken(&e))

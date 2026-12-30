@@ -170,7 +170,6 @@ struct Upload {
     title: String,
     text: String,
     size: usize,
-    chunk: usize,
     bytes: Vec<u8>,
     /// Who may see it on YouTube.
     privacy: String,
@@ -187,8 +186,6 @@ struct Inner {
     replies: Vec<Reply>,
     /// How long a call takes, by its name in `calls`.
     delays: BTreeMap<String, Duration>,
-    /// How often TikTok has given a new login.
-    logins: usize,
     /// Every call, as "GET /graph/{node}".
     calls: Vec<String>,
     /// What Google was asked at each consent, by its challenge: where the person goes back to, and
@@ -234,7 +231,8 @@ pub fn connect(folder: &FilePath) -> std::io::Result<()> {
     let app = |key: &str| json!({ key: APP, "client_secret": APP_WORD, "refresh_token": login(0) });
     std::fs::create_dir_all(folder)?;
     std::fs::write(folder.join("youtube.json"), app("client_id").to_string())?;
-    std::fs::write(folder.join("tiktok.json"), app("client_key").to_string())?;
+    let zernio = json!({ "account_id": ACCOUNT, "api_key": TOKEN });
+    std::fs::write(folder.join("tiktok.json"), zernio.to_string())?;
     let meta = json!({ "account_id": ACCOUNT, "access_token": TOKEN,
         "app_id": APP, "app_secret": APP_WORD });
     std::fs::write(folder.join("instagram.json"), meta.to_string())?;
@@ -422,10 +420,9 @@ impl Fake {
             .route("/graph/{node}", get(instagram_look))
             .route("/graph/{node}/video_reels", post(facebook_begin_or_end))
             .route("/rupload/facebook/{id}", post(facebook_bytes))
-            .route("/tiktok/v2/oauth/token/", post(tiktok_login))
-            .route("/tiktok/v2/post/publish/inbox/video/init/", post(tiktok_begin))
-            .route("/tiktok/v2/post/publish/status/fetch/", post(tiktok_look))
-            .route("/tiktok/upload/{id}", put(tiktok_bytes))
+            .route("/zernio/accounts/{id}", get(zernio_account))
+            .route("/zernio/posts", post(zernio_begin))
+            .route("/zernio/posts/{id}", get(zernio_look).patch(zernio_publish))
             .fallback(unknown)
             .route_layer(from_fn_with_state(self.clone(), record))
             .route("/fake/published", get(told))
@@ -1222,115 +1219,152 @@ async fn facebook_look(fake: &Fake, headers: &HeaderMap, id: &str) -> Response {
     Json(json!({ "status": status })).into_response()
 }
 
-async fn tiktok_login(State(fake): State<Fake>, Form(form): Fields) -> Response {
+const GRANTED_BY_TIKTOK: [&str; 4] =
+    ["user.info.basic", "video.list", "video.publish", "video.upload"];
+
+fn zernio_error(status: StatusCode, code: &str) -> Response {
+    refusal(status, json!({ "error": { "code": code, "message": "", "requestId": "1" } }))
+}
+
+/// The key to Zernio is the usual token.
+fn has_key(headers: &HeaderMap) -> bool {
+    token_in(headers, "Bearer") == Some(TOKEN)
+}
+
+async fn zernio_account(
+    State(fake): State<Fake>,
+    Path(account): Path<String>,
+    Query(query): Query<BTreeMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
     let mode = fake.mode("tiktok").await;
-    let is_out = mode == Mode::LoggedOut;
-    let mut inner = fake.inner();
-    // The last one that was given, and no other.
-    let is_newest = form.get("refresh_token") == Some(&login(inner.logins));
-    if is_out || !is_newest || !is_refresh(&form, "client_key") {
-        return refusal(
-            StatusCode::BAD_REQUEST,
-            json!({ "error": "invalid_grant", "about": form }),
-        );
+    if !has_key(&headers) {
+        return zernio_error(StatusCode::UNAUTHORIZED, "invalid_credentials");
     }
-    inner.logins += 1;
-    let refresh = login(inner.logins);
-    let more = if mode.is_too_much() { ",video.publish" } else { "" };
-    let scope = format!("user.info.basic,video.upload{more}");
-    if mode == Mode::NoScopes {
-        return Json(json!({ "access_token": TOKEN, "refresh_token": refresh })).into_response();
+    let mut permissions = GRANTED_BY_TIKTOK.to_vec();
+    if mode.is_too_much() {
+        permissions.push("video.delete");
     }
-    Json(json!({ "access_token": TOKEN, "refresh_token": refresh, "expires_in": 7200, "scope": scope }))
-        .into_response()
+    if mode == Mode::NoScopes || query.get("include").is_none_or(|with| with != "permissions") {
+        permissions.clear();
+    }
+    if account != ACCOUNT {
+        return zernio_error(StatusCode::NOT_FOUND, "not_found");
+    }
+    Json(json!({ "id": account, "platform": "tiktok", "status": "connected",
+        "needsReconnection": mode == Mode::LoggedOut, "permissions": permissions }))
+    .into_response()
 }
 
-fn tiktok_error(status: StatusCode, code: &str) -> Response {
-    refusal(status, json!({ "data": {}, "error": { "code": code, "message": "", "log_id": "1" } }))
+fn zernio_post(id: usize, status: &str, one: &Value) -> Value {
+    json!({ "id": format!("p{id}"), "status": status, "platforms": [one] })
 }
 
-fn tiktok_good(data: &Value) -> Response {
-    Json(json!({ "data": data, "error": { "code": "ok", "message": "", "log_id": "1" } }))
-        .into_response()
-}
-
-async fn tiktok_begin(
+/// Only a draft: what would publish at once is refused, because our client never asks for it.
+async fn zernio_begin(
     State(fake): State<Fake>,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
-    if !is_in(&headers, "Bearer") {
-        return tiktok_error(StatusCode::UNAUTHORIZED, "access_token_invalid");
-    }
-    if fake.mode("tiktok").await == Mode::Refuse {
-        let given = text_of(&headers, "authorization");
-        let error = json!({ "code": "spam_risk_too_many_pending_share", "message": given });
-        return refusal(StatusCode::FORBIDDEN, json!({ "error": error }));
-    }
-    let source = &body["source_info"];
-    let number =
-        |key: &str| source[key].as_u64().and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
-    let (size, chunk) = (number("video_size"), number("chunk_size"));
-    if source["source"] != "FILE_UPLOAD"
-        || chunk == 0
-        || number("total_chunk_count") != size / chunk
-    {
-        return tiktok_error(StatusCode::BAD_REQUEST, "invalid_param");
-    }
-    let id = fake.begin(Upload { size, chunk, ..Upload::default() });
-    let host = text_of(&headers, "host");
-    let place = format!("http://{host}/tiktok/upload/{id}?upload_token=x");
-    tiktok_good(&json!({ "publish_id": id.to_string(), "upload_url": place }))
-}
-
-async fn tiktok_bytes(
-    State(fake): State<Fake>,
-    Path(id): Path<usize>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let Some((there, size, _)) = fake.how_far(id) else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let chunk = fake.inner().uploads[id].chunk;
-    let is_last = size - there < 2 * chunk;
-    let length = if is_last { size - there } else { chunk };
-    if range(&headers) != Some((there, there + length - 1, size)) || body.len() != length {
-        return StatusCode::RANGE_NOT_SATISFIABLE.into_response();
-    }
     let mode = fake.mode("tiktok").await;
+    if !has_key(&headers) {
+        return zernio_error(StatusCode::UNAUTHORIZED, "invalid_credentials");
+    }
     if mode == Mode::Half {
         return hang_up();
     }
-    fake.take(id, &body);
-    if !is_last {
-        return StatusCode::PARTIAL_CONTENT.into_response();
-    }
-    fake.put_out("tiktok", id);
-    if matches!(mode, Mode::Lost | Mode::LostButTold) {
-        return hang_up();
-    }
-    StatusCode::CREATED.into_response()
+    let to = &body["platforms"][0];
+    let options = &to["platformOptions"];
+    let path = body["mediaItems"][0]["url"].as_str();
+    let path = path.and_then(|url| url.strip_prefix("https://files.invalid"));
+    let is_right = body["isDraft"] == true
+        && body["publishNow"].is_null()
+        && !text_of(&headers, "idempotency-key").is_empty()
+        && to["platform"] == "tiktok"
+        && to["accountId"] == ACCOUNT
+        && options["privacyLevel"] == "PUBLIC_TO_EVERYONE";
+    let (Some(path), true) = (path, is_right) else {
+        return zernio_error(StatusCode::BAD_REQUEST, "invalid_field_value");
+    };
+    let bytes = std::fs::read(path).unwrap_or_default();
+    let text = body["content"].as_str().unwrap_or_default().to_owned();
+    // What TikTok would tell everybody, where a test can see it.
+    let title = if options["videoMadeWithAi"] == true { "AI" } else { "" }.to_owned();
+    let id = fake.begin(Upload { title, text, bytes, ..Upload::default() });
+    let one = json!({ "platform": "tiktok", "status": "pending" });
+    (StatusCode::CREATED, Json(zernio_post(id, "draft", &one))).into_response()
 }
 
-async fn tiktok_look(
+fn number_of(post: &str) -> Option<usize> {
+    post.strip_prefix('p')?.parse().ok()
+}
+
+async fn zernio_publish(
     State(fake): State<Fake>,
+    Path(post): Path<String>,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
-    let id = body["publish_id"].as_str().and_then(|id| id.parse().ok());
-    let Some((_, _, is_out)) = id.and_then(|id| fake.how_far(id)) else {
-        return tiktok_error(StatusCode::BAD_REQUEST, "invalid_publish_id");
+    let mode = fake.mode("tiktok").await;
+    let id = number_of(&post).filter(|id| fake.how_far(*id).is_some_and(|(.., is_out)| !is_out));
+    let Some(id) = id.filter(|_| has_key(&headers)) else {
+        return zernio_error(StatusCode::NOT_FOUND, "not_found");
     };
-    if !is_in(&headers, "Bearer") {
-        return tiktok_error(StatusCode::UNAUTHORIZED, "access_token_invalid");
+    if mode == Mode::Refuse {
+        let given = text_of(&headers, "authorization");
+        let error = json!({ "code": "duplicate_content", "message": given });
+        return refusal(StatusCode::CONFLICT, json!({ "error": error }));
     }
-    match fake.mode("tiktok").await {
-        Mode::Lost => tiktok_error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error"),
-        Mode::Partly => {
-            tiktok_good(&json!({ "status": "FAILED", "fail_reason": "frame_rate_check_failed" }))
+    if body != json!({ "isDraft": false, "publishNow": true }) {
+        return zernio_error(StatusCode::BAD_REQUEST, "unknown_field");
+    }
+    fake.count(id, |upload| &mut upload.presses);
+    if mode != Mode::Partly {
+        fake.put_out("tiktok", id);
+    }
+    match mode {
+        Mode::Lost | Mode::LostButTold => hang_up(),
+        Mode::ErrorButOut | Mode::ErrorAndLost => {
+            zernio_error(StatusCode::BAD_GATEWAY, "platform_api_error")
         }
-        _ if is_out => tiktok_good(&json!({ "status": "SEND_TO_USER_INBOX" })),
-        _ => tiktok_good(&json!({ "status": "PROCESSING_UPLOAD" })),
+        _ => {
+            let one = json!({ "platform": "tiktok", "status": "pending" });
+            (StatusCode::ACCEPTED, Json(zernio_post(id, "scheduled", &one))).into_response()
+        }
     }
+}
+
+async fn zernio_look(
+    State(fake): State<Fake>,
+    Path(post): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let id = number_of(&post).filter(|_| has_key(&headers));
+    let Some((id, (.., is_out))) = id.and_then(|id| Some((id, fake.how_far(id)?))) else {
+        return zernio_error(StatusCode::NOT_FOUND, "not_found");
+    };
+    let looks = fake.count(id, |upload| &mut upload.looks);
+    let is_pressed = fake.inner().uploads[id].presses > 0;
+    let mode = fake.mode("tiktok").await;
+    if mode == Mode::Lost || mode == Mode::Stutter && looks == 1 {
+        return zernio_error(StatusCode::BAD_GATEWAY, "provider_unavailable");
+    }
+    let (status, one) = match mode {
+        _ if !is_pressed => ("draft", json!({ "status": "pending" })),
+        Mode::Partly => {
+            let error = json!({ "message": "frame_rate_check_failed", "category": "user_content",
+                "source": "user" });
+            ("failed", json!({ "status": "failed", "error": error }))
+        }
+        Mode::ErrorAndLost => ("publishing", json!({ "status": "uploading" })),
+        // The address comes later than the video.
+        _ if is_out && looks == 1 => {
+            ("published", json!({ "status": "published", "platformPostUrl": null }))
+        }
+        _ => {
+            let link = format!("https://www.tiktok.com/@ucet/video/{id}");
+            ("published", json!({ "status": "published", "platformPostUrl": link }))
+        }
+    };
+    Json(zernio_post(id, status, &one)).into_response()
 }

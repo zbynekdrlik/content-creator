@@ -77,6 +77,8 @@ export default defineConfig({
       CC_ACCOUNTS: join(folder, 'accounts'),
       CC_FACEBOOK_ENABLED: '1',
       CC_LOOK_AFTER_SECONDS: '4',
+      // All tests share this server.
+      CC_MOST_A_DAY: '1000',
       CC_CLOCK_AHEAD: process.env.E2E_AHEAD,
       ...Object.fromEntries(
         ['instagram', 'facebook', 'facebook2', 'youtube', 'tiktok'].map((service) => [

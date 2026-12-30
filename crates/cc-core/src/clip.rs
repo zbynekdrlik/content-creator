@@ -75,6 +75,7 @@ pub struct Text {
 /// ```json
 /// {
 ///   "title": "Name of the clip on our page",
+///   "made_with_ai": true,
 ///   "texts": {
 ///     "instagram": { "text": "…" },
 ///     "facebook": { "text": "…" },
@@ -84,12 +85,16 @@ pub struct Text {
 /// }
 /// ```
 ///
+/// `made_with_ai` is for pictures that a model has made: TikTok then says so beside the video.
+///
 /// The texts are the first proposal. What a person saves on the page is kept in the database, and
 /// this file is never written by the server. A service that is left out begins with an empty text,
 /// and the second page on Facebook with the text of the first.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClipFile {
     pub title: String,
+    #[serde(default)]
+    pub made_with_ai: bool,
     #[serde(default)]
     pub texts: BTreeMap<Service, Text>,
 }

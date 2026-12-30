@@ -109,6 +109,8 @@ pub struct Post {
     pub can_connect: bool,
     /// Of a video that goes out now.
     pub visibility: Visibility,
+    /// The service tells everybody that a model has made pictures of the video.
+    pub is_marked_as_ai: bool,
     /// The address of the account where the clip goes.
     pub account: Option<String>,
     pub state: State,
@@ -446,6 +448,9 @@ impl Error {
             Self::State(Refusal::OpenNote) => Stop::Note.words(),
             Self::State(Refusal::UnseenNote) => {
                 "Medzitým pribudla pripomienka. Prečítajte si ju a rozhodnite sa znova.".into()
+            }
+            Self::State(Refusal::TooMany) => {
+                "Za posledných 24 hodín sa sem už zverejňovalo 5-krát. Z bezpečnosti sa ďalšie video odošle až neskôr.".into()
             }
             Self::State(Refusal::OldPlan) => {
                 "Tento plán už neplatí, medzitým sa zmenil. Pozrite si, ako je na tom teraz.".into()

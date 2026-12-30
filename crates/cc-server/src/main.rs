@@ -69,7 +69,10 @@ async fn connect(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let config = Config::read(var)?;
     let listener = TcpListener::bind(("127.0.0.1", config.port)).await?;
-    let store = Store::open(&config.data)?;
+    let mut store = Store::open(&config.data)?;
+    if let Some(most) = config.most_a_day {
+        store = store.with_most_a_day(most);
+    }
     let services = Services::new(config.accounts, config.services)?;
     let app = App::new(
         config.door,

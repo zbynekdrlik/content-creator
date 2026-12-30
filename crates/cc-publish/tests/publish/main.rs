@@ -71,8 +71,7 @@ impl Rig {
         assert!(out[0].bytes == self.bytes, "the bytes are others: {}", out[0].bytes.len());
         match service {
             Service::Youtube => assert_eq!(out[0].title, "Názov 🚗"),
-            Service::Tiktok => return assert_eq!(out[0].text, ""),
-            Service::Instagram | Service::Facebook | Service::Facebook2 => {}
+            _ => assert_eq!(out[0].title, ""),
         }
         assert_eq!(out[0].text, "Popis & #viera\nriadok");
     }
@@ -85,7 +84,7 @@ async fn it_goes_out_as_it_is() {
         (Service::Instagram, Some("https://www.instagram.com/reel/fake0/"), None),
         (Service::Facebook, Some("https://www.facebook.com/reel/v0/"), None),
         (Service::Facebook2, Some("https://www.facebook.com/reel/v0/"), None),
-        (Service::Tiktok, None, Some(Note::InInbox)),
+        (Service::Tiktok, Some("https://www.tiktok.com/@ucet/video/0"), None),
     ] {
         let rig = Rig::new().await;
         let done = rig.press(service).await.unwrap();
@@ -105,20 +104,26 @@ async fn each_page_on_facebook_has_its_own_login() {
 }
 
 #[tokio::test]
-async fn a_large_video_goes_to_tiktok_in_parts() {
-    let rig = Rig::of_size(70_000_123).await;
-    rig.press(Service::Tiktok).await.unwrap();
-    rig.is_out_once(Service::Tiktok);
+async fn tiktok_tells_that_a_model_has_made_pictures() {
+    for is_made_with_ai in [false, true] {
+        let rig = Rig::new().await;
+        let video = Videos::default().open(&rig.video).unwrap().made_with_ai(is_made_with_ai);
+        let text = Text { title: String::new(), text: "Popis".into() };
+        rig.services.publish(Service::Tiktok, &video, &text, &|_| Ok(())).await.unwrap();
+        assert_eq!(rig.fake.published()[0].title, if is_made_with_ai { "AI" } else { "" });
+    }
 }
 
+/// What could not be written down could not be asked for later, so it stays a draft.
 #[tokio::test]
-async fn tiktok_gives_a_new_login_at_every_use() {
+async fn tiktok_gets_nothing_that_is_not_written_down() {
     let rig = Rig::new().await;
-    for _ in 0..3 {
-        rig.press(Service::Tiktok).await.unwrap();
-    }
-    let kept = std::fs::read_to_string(rig.folder.path().join("tiktok.json")).unwrap();
-    assert!(kept.contains("fake-refresh-3"), "{kept}");
+    let video = Videos::default().open(&rig.video).unwrap();
+    let keep = |_: &str| Err("the disk is full".into());
+    let failure = rig.services.publish(Service::Tiktok, &video, &Text::default(), &keep).await;
+    assert!(failure.unwrap_err().is_certain());
+    assert_eq!(rig.fake.published(), []);
+    assert!(!rig.fake.calls().iter().any(|call| call.starts_with("PATCH")));
 }
 
 #[tokio::test]
@@ -172,7 +177,7 @@ async fn a_break_in_the_middle() {
     rig.is_out_once(Service::Youtube);
 
     for service in [Service::Instagram, Service::Facebook, Service::Tiktok] {
-        let rig = Rig::of_size(if service == Service::Tiktok { 70_000_000 } else { 1000 }).await;
+        let rig = Rig::of_size(1000).await;
         rig.fake.behave(service.key(), Mode::Half);
         let failure = rig.press(service).await.unwrap_err();
         assert_eq!((failure.is_certain(), failure.why()), (true, Why::Unreachable), "{service:?}");
@@ -281,7 +286,7 @@ async fn a_login_that_may_do_more_is_not_used() {
         let failure = rig.press(service).await.unwrap_err();
         assert_eq!((failure.is_certain(), failure.why()), (true, Why::TooMuch));
         let calls = rig.fake.calls();
-        let only = ["/google/token", "/google/tokeninfo", "/graph/debug_token", "/oauth/token/"];
+        let only = ["/google/token", "/google/tokeninfo", "/graph/debug_token", "/accounts/{id}"];
         assert!(calls.iter().all(|call| only.iter().any(|end| call.ends_with(end))), "{calls:?}");
         // Connected anew with less, it counts at once.
         rig.fake.behave(service.key(), Mode::Good);
@@ -305,10 +310,11 @@ async fn there_are_no_other_calls_than_these() {
         "POST /graph/{node}/media_publish",
         "POST /graph/{node}/video_reels",
         "POST /rupload/facebook/{id}",
-        "POST /tiktok/v2/oauth/token/",
-        "POST /tiktok/v2/post/publish/inbox/video/init/",
-        "PUT /tiktok/upload/{id}",
-        "POST /tiktok/v2/post/publish/status/fetch/",
+        "GET /zernio/accounts/{id}",
+        // Our own draft at Zernio, and the one call that publishes it.
+        "POST /zernio/posts",
+        "PATCH /zernio/posts/{id}",
+        "GET /zernio/posts/{id}",
     ]);
     let mut made = BTreeSet::new();
     for service in Service::ALL {
@@ -538,9 +544,8 @@ async fn review_account_gone() {
 /// The same file is written over while it is uploaded.
 #[tokio::test]
 async fn review_overwritten() {
-    for (service, mode, size) in
-        [(Service::Youtube, Mode::Half, 100_000), (Service::Tiktok, Mode::Slow, 70_000_000)]
     {
+        let (service, mode, size) = (Service::Youtube, Mode::Half, 100_000);
         let mut rig = Rig::of_size(size).await;
         let wait = Some(std::time::Duration::from_millis(700));
         let slow = Settings { wait, ..rig.settings.clone() };

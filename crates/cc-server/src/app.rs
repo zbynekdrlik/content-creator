@@ -334,7 +334,9 @@ impl App {
     }
 
     fn open(&self, found: &Found) -> Result<Video, api::Error> {
-        self.0.videos.open(&found.video).map_err(|error| {
+        let is_made_with_ai = found.file.as_ref().is_some_and(|file| file.made_with_ai);
+        let video = self.0.videos.open(&found.video);
+        video.map(|video| video.made_with_ai(is_made_with_ai)).map_err(|error| {
             tracing::error!(clip = found.slug, %error, "the video cannot be read");
             api::Error::Server
         })
@@ -391,6 +393,8 @@ impl App {
             connection: self.0.services.connection(of.service),
             can_connect: self.0.address.is_some() && self.0.services.can_connect(of.service),
             visibility: self.0.services.visibility(of.service),
+            is_marked_as_ai: of.service == Service::Tiktok
+                && found.and_then(|f| f.file.as_ref()).is_some_and(|file| file.made_with_ai),
             account: self.0.addresses.get(&of.service).cloned(),
             wait,
             attempt: row.attempt,

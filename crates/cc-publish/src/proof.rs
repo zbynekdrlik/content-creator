@@ -58,7 +58,7 @@ impl Why {
             Self::Refused => "Služba video odmietla.",
             Self::Unreachable => "Služba neodpovedala.",
             Self::File => "Súbor s videom sa nedá prečítať alebo sa počas odosielania zmenil.",
-            Self::Link => "Nepodarilo sa pripraviť odkaz, z ktorého si Instagram video stiahne.",
+            Self::Link => "Nepodarilo sa pripraviť odkaz, z ktorého si služba video stiahne.",
             Self::TooLong => "Video je dlhšie ako 90 sekúnd a také Facebook ako reel neprijme.",
         }
     }
@@ -178,12 +178,37 @@ impl NotOut {
         (is_over && !is_out).then(|| Self::says(status))
     }
 
-    /// `FAILED`, "the process failed":
-    /// <https://developers.tiktok.com/doc/content-posting-api-reference-get-video-status>
-    pub(crate) fn tiktok(status: &Answer) -> Option<Self> {
-        let told = status.good()?;
-        let is_failed = told["error"]["code"] == "ok" && told["data"]["status"] == "FAILED";
-        is_failed.then(|| Self::says(status))
+    /// The post is `failed` for a reason that is a refusal. After "TikTok did not confirm whether the
+    /// post was published", and after a fault of TikTok or Zernio, nobody knows:
+    /// <https://docs.zernio.com/platforms/tiktok/reference> and
+    /// <https://docs.zernio.com/guides/post-lifecycle>
+    pub(crate) fn tiktok(post: &Answer) -> Option<Self> {
+        const REFUSALS: [&str; 7] = [
+            "account_issue",
+            "auth_expired",
+            "platform_rate_limit",
+            "platform_rejected",
+            "quota_exhausted",
+            "user_abuse",
+            "user_content",
+        ];
+        let told = post.good()?;
+        let one = &told["platforms"][0];
+        let error = &one["error"];
+        let words = error["message"].as_str()?.to_lowercase();
+        let is_unsure = ["did not confirm", "may have been", "may already", "might"];
+        let is_refused = told["status"] == "failed"
+            && one["status"] == "failed"
+            && REFUSALS.iter().any(|kind| error["category"] == *kind)
+            && !is_unsure.iter().any(|words_of| words.contains(words_of));
+        is_refused.then(|| Self::says(post))
+    }
+
+    /// The call that publishes was refused, and the post is the draft that it was.
+    pub(crate) fn tiktok_refused(refusal: &Answer, post: &Answer) -> Option<Self> {
+        let is_refused = (400..500).contains(&refusal.status()) && refusal.status() != 408;
+        let is_draft = post.good()?["status"] == "draft";
+        (is_refused && is_draft).then(|| Self::says(refusal))
     }
 
     /// The upload has ended with a video in `failed` or `rejected`:
@@ -292,10 +317,17 @@ mod tests {
             ),
             (
                 NotOut::tiktok,
-                &[r#"{"error":{"code":"ok"},"data":{"status":"FAILED"}}"#],
                 &[
-                    r#"{"error":{"code":"internal"},"data":{"status":"FAILED"}}"#,
-                    r#"{"error":{"code":"ok"},"data":{"status":"PROCESSING_UPLOAD"}}"#,
+                    r#"{"status":"failed","platforms":[{"status":"failed","error":{"message":"Your video is too short","category":"user_content"}}]}"#,
+                ],
+                &[
+                    r#"{"status":"failed","platforms":[{"status":"failed","error":{"message":"TikTok did not confirm whether the post was published. It may have been published anyway","category":"user_content"}}]}"#,
+                    r#"{"status":"failed","platforms":[{"status":"failed","error":{"message":"x","category":"platform_error"}}]}"#,
+                    r#"{"status":"failed","platforms":[{"status":"failed","error":{"message":"x","category":"unknown"}}]}"#,
+                    r#"{"status":"failed","platforms":[{"status":"failed","error":null}]}"#,
+                    r#"{"status":"publishing","platforms":[{"status":"failed","error":{"message":"x","category":"user_content"}}]}"#,
+                    r#"{"status":"draft","platforms":[{"status":"pending","error":null}]}"#,
+                    r#"{"status":"cancelled","platforms":[{"status":"cancelled"}]}"#,
                 ],
             ),
             (
@@ -313,6 +345,20 @@ mod tests {
             for body in open {
                 assert!(read(&answer(200, body)).is_none(), "{body}");
             }
+        }
+    }
+
+    #[test]
+    fn a_refused_call_proves_it_only_while_the_post_is_a_draft() {
+        let is_proved = |status, post_status, post: &str| {
+            let post = answer(post_status, &format!(r#"{{"status":"{post}"}}"#));
+            NotOut::tiktok_refused(&answer(status, "{}"), &post).is_some()
+        };
+        assert!(is_proved(400, 200, "draft") && is_proved(409, 200, "draft"));
+        for (status, post_status, post) in
+            [(500, 200, "draft"), (408, 200, "draft"), (400, 200, "scheduled"), (400, 500, "draft")]
+        {
+            assert!(!is_proved(status, post_status, post), "{status} {post_status} {post}");
         }
     }
 

@@ -72,9 +72,31 @@ pub const FACEBOOK: Permissions = Permissions {
     others: META,
 };
 
-/// <https://developers.tiktok.com/doc/tiktok-api-scopes>. The login asks for `user.info.basic`.
-pub const TIKTOK: Permissions =
-    Permissions { needed: &["video.upload"], others: &["user.info.basic"] };
+/// What the owner's connection of TikTok at Zernio has, of 30.12.2026. None of them can delete a
+/// video: "Instagram, TikTok and Snapchat do not let apps delete posts",
+/// <https://docs.zernio.com/v2/posts/create-post-platform-deletion>.
+pub const TIKTOK: Permissions = Permissions {
+    needed: &["video.publish"],
+    others: &[
+        "biz.brand.insights",
+        "biz.spark.auth",
+        "comment.list",
+        "comment.list.manage",
+        "discovery.search.words",
+        "message.list.manage",
+        "message.list.read",
+        "message.list.send",
+        "user.account.type",
+        "user.info.basic",
+        "user.info.profile",
+        "user.info.stats",
+        "user.info.username",
+        "user.insights",
+        "video.insights",
+        "video.list",
+        "video.upload",
+    ],
+};
 
 impl Permissions {
     pub fn check(&self, granted: &BTreeSet<String>) -> Result<(), Trouble> {
@@ -139,8 +161,8 @@ mod tests {
                 assert_eq!(why(permissions, &more), Some(Why::TooMuch));
             }
         }
-        assert_eq!(why(&TIKTOK, "user.info.basic,video.upload"), None);
-        assert_eq!(why(&TIKTOK, "video.upload,video.publish"), Some(Why::TooMuch));
+        assert_eq!(why(&TIKTOK, "user.info.basic,video.publish"), None);
+        assert_eq!(why(&TIKTOK, "video.publish,video.delete"), Some(Why::TooMuch));
         assert_eq!(why(&TIKTOK, "user.info.basic"), Some(Why::TooLittle));
         let all = META.join(",");
         for permissions in [&INSTAGRAM, &FACEBOOK] {

@@ -27,6 +27,8 @@ pub struct Config {
     pub look_after: Duration,
     /// By which plans go out.
     pub clock: Clock,
+    /// How often something can go out to one service in a day, when it is not as usual.
+    pub most_a_day: Option<u32>,
 }
 
 /// The folder that is set by `name`, or the `usual` one in the home.
@@ -113,6 +115,13 @@ impl Config {
             }
             Some(file) => Clock::ahead_by(file.into()),
         };
+        let most_a_day = match var("CC_MOST_A_DAY") {
+            None => None,
+            Some(_) if stand_in.is_none() => {
+                return Err("CC_MOST_A_DAY is only for tests with CC_SERVICES_AT".into());
+            }
+            Some(most) => Some(most.parse().map_err(|_| "CC_MOST_A_DAY is no number")?),
+        };
         if let Some(privacy) = var("CC_YOUTUBE_PRIVACY") {
             if !["public", "unlisted", "private"].contains(&&*privacy) {
                 return Err(format!("CC_YOUTUBE_PRIVACY cannot be {privacy}"));
@@ -154,6 +163,7 @@ impl Config {
             door,
             look_after,
             clock,
+            most_a_day,
         })
     }
 
