@@ -15,13 +15,13 @@ jiff = { workspace = true, features = ["tzdb-bundle-always"] }
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio.workspace = true
+tempfile = "3"
+tokio = { workspace = true, features = ["process"] }
 tracing.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
 cc-fake.workspace = true
-tempfile = "3"
 
 [lints]
 workspace = true

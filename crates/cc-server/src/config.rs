@@ -120,6 +120,13 @@ impl Config {
             services.youtube_privacy = privacy;
         }
 
+        if let Some(share) = var("CC_SHARE") {
+            if stand_in.is_some() {
+                return Err("CC_SHARE cannot be used with CC_SERVICES_AT".into());
+            }
+            services.share = share.split_whitespace().map(Into::into).collect();
+        }
+
         let address = var("CC_ADDRESS")
             .map(|address| public_address(&address, stand_in.is_some()))
             .transpose()?;
@@ -193,6 +200,15 @@ mod tests {
 
     const ACCESS: [(&str, &str); 2] =
         [("CC_ACCESS_TEAM", "https://team.example"), ("CC_ACCESS_AUD", "abc")];
+
+    #[test]
+    fn a_test_shares_nothing_with_the_world() {
+        let share = ("CC_SHARE", "share --public");
+        let real = read(&[ACCESS[0], ACCESS[1], share]).unwrap();
+        assert_eq!(real.services.share, ["share", "--public"]);
+        let at = ("CC_SERVICES_AT", "http://127.0.0.1:9");
+        assert!(read(&[ACCESS[0], ACCESS[1], share, at]).is_err());
+    }
 
     #[test]
     fn nobody_is_let_in_by_default() {

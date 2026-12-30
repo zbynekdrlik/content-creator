@@ -279,13 +279,6 @@ pub fn video(seconds: u32, size: usize) -> Vec<u8> {
     file
 }
 
-/// How long a file of [`video`] plays.
-fn seconds(file: &[u8]) -> u32 {
-    let length = file.windows(4).position(|name| name == b"mvhd").map(|at| at + 4 + 16);
-    let length = length.and_then(|at| file.get(at..at + 4)?.try_into().ok());
-    length.map_or(0, |length| u32::from_be_bytes(length) / 1000)
-}
-
 /// Writes the application that this fake's Google knows, as Google gives it for download.
 ///
 /// # Errors
@@ -411,7 +404,6 @@ impl Fake {
             .route("/graph/{node}/media_publish", post(instagram_publish))
             .route("/graph/{node}", get(instagram_look))
             .route("/graph/{node}/video_reels", post(facebook_begin_or_end))
-            .route("/rupload/instagram/{id}", post(instagram_bytes))
             .route("/rupload/facebook/{id}", post(facebook_bytes))
             .route("/tiktok/v2/oauth/token/", post(tiktok_login))
             .route("/tiktok/v2/post/publish/inbox/video/init/", post(tiktok_begin))
@@ -1027,41 +1019,16 @@ async fn instagram_begin(
         return graph_error(190, "the token is over");
     }
     let is = |key: &str, value: &str| form.get(key).is_some_and(|given| given == value);
-    if account != ACCOUNT || !is("media_type", "REELS") || !is("upload_type", "resumable") {
+    let address = form.get("video_url").and_then(|url| url.strip_prefix("https://files.invalid"));
+    let Some(path) = address.filter(|_| account == ACCOUNT && is("media_type", "REELS")) else {
         return graph_error(100, "wrong parameter");
-    }
+    };
     let text = form.get("caption").cloned().unwrap_or_default();
-    let id = fake.begin(Upload { text, ..Upload::default() });
+    // Without the file the container ends in an error, as with a video that it does not want.
+    let bytes =
+        if mode == Mode::Refuse { Vec::new() } else { std::fs::read(path).unwrap_or_default() };
+    let id = fake.begin(Upload { text, bytes, ..Upload::default() });
     Json(json!({ "id": id.to_string(), "uri": "" })).into_response()
-}
-
-async fn instagram_bytes(
-    State(fake): State<Fake>,
-    Path(id): Path<usize>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let is_right = is_in(&headers, "OAuth")
-        && text_of(&headers, "offset") == "0"
-        && text_of(&headers, "file_size") == body.len().to_string();
-    let mode = fake.mode("instagram").await;
-    if mode == Mode::Half {
-        return hang_up();
-    }
-    if !is_right || mode == Mode::Refuse {
-        let why = json!({ "retriable": false, "type": "ProcessingFailedError",
-            "message": text_of(&headers, "authorization") });
-        return refusal(StatusCode::BAD_REQUEST, json!({ "debug_info": why }));
-    }
-    // It works on the video before it answers, and gives up over one as long as our clips:
-    // https://github.com/zbynekdrlik/content-creator/issues/2#issuecomment-8220099185
-    if seconds(&body) >= 40 {
-        let why = json!({ "retriable": false, "type": "ProcessingFailedError",
-            "message": "Request processing failed" });
-        return refusal(StatusCode::BAD_REQUEST, json!({ "debug_info": why }));
-    }
-    fake.take(id, &body);
-    Json(json!({ "success": true, "message": "Upload successful." })).into_response()
 }
 
 async fn instagram_publish(
@@ -1123,12 +1090,18 @@ async fn instagram_look(
     if mode == Mode::Stutter && looks == 1 {
         return StatusCode::BAD_GATEWAY.into_response();
     }
+    // While it fetches the video.
+    if mode == Mode::Half {
+        return hang_up();
+    }
     let code = match (is_out, there) {
         (true, _) if mode == Mode::Lost => "IN_PROGRESS",
         (true, _) if mode == Mode::NotReadyButOut && looks == 2 => "FINISHED",
         (true, _) if mode == Mode::ErrorAndLost => "FINISHED",
         (true, _) => "PUBLISHED",
-        (false, 0) => "IN_PROGRESS",
+        (false, 0) => "ERROR",
+        // It is still fetching it.
+        (false, _) if looks == 1 => "IN_PROGRESS",
         (false, _) => "FINISHED",
     };
     Json(json!({ "status_code": code, "status": code })).into_response()

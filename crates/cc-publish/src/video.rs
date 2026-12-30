@@ -145,6 +145,29 @@ impl Video {
         self.file.metadata().is_ok_and(|about| Stamp::of(&about).0[..4] == self.stamp.0[..4])
     }
 
+    /// Writes the bytes of the fingerprint into a new file.
+    ///
+    /// # Errors
+    /// When they are not those any more, or the disk is full.
+    pub(crate) fn copy_to(&self, path: &Path) -> io::Result<()> {
+        let copy = File::create_new(path)?;
+        let mut part = vec![0; PART];
+        let mut at = 0;
+        loop {
+            let read = self.file.read_at(&mut part, at)?;
+            if read == 0 {
+                break;
+            }
+            copy.write_all_at(&part[..read], at)?;
+            at += read as u64;
+        }
+        if fingerprint(&File::open(path)?)? == self.fingerprint {
+            Ok(())
+        } else {
+            Err(io::Error::other(CHANGED))
+        }
+    }
+
     /// Puts `length` bytes from `from` into a request, never all of them in memory. The last piece
     /// of the video stays here until the gate lets it out.
     pub(crate) fn put_into(
@@ -271,6 +294,16 @@ mod tests {
         std::fs::write(&path, vec![b'b'; SIZE]).unwrap();
         assert!(pieces.next().await.unwrap().is_err());
         assert!(gate.take_back().is_some(), "the last piece is still here");
+    }
+
+    #[test]
+    fn only_the_bytes_of_the_fingerprint_are_copied() {
+        let (folder, path, video) = rig();
+        let copy = folder.path().join("copy.mp4");
+        video.copy_to(&copy).unwrap();
+        assert!(std::fs::read(&copy).unwrap() == vec![b'a'; SIZE]);
+        std::fs::write(&path, vec![b'b'; SIZE]).unwrap();
+        assert!(video.copy_to(&folder.path().join("other.mp4")).is_err());
     }
 
     #[tokio::test]

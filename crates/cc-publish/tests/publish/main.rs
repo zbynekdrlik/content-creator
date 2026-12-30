@@ -290,7 +290,6 @@ async fn there_are_no_other_calls_than_these() {
         "PUT /youtube/session/{id}",
         "GET /graph/debug_token",
         "POST /graph/{node}/media",
-        "POST /rupload/instagram/{id}",
         "GET /graph/{node}",
         "POST /graph/{node}/media_publish",
         "POST /graph/{node}/video_reels",
@@ -381,6 +380,22 @@ async fn instagram_takes_a_clip_as_long_as_ours() {
         let rig = Rig::of(cc_fake::video(seconds, 100_000)).await;
         rig.press(Service::Instagram).await.unwrap();
         rig.is_out_once(Service::Instagram);
+    }
+}
+
+/// Instagram gets the video from an address, and without one nothing begins.
+#[tokio::test]
+async fn without_a_public_address_nothing_goes_to_instagram() {
+    let commands: [&[&str]; 5] =
+        [&[], &["false"], &["true"], &["echo", "http://plain.example"], &["/no/such/program"]];
+    for share in commands {
+        let mut rig = Rig::new().await;
+        let share = share.iter().map(ToString::to_string).collect();
+        let settings = Settings { share, ..rig.settings.clone() };
+        rig.services = Services::new(Some(rig.folder.path().into()), settings).unwrap();
+        let failure = rig.press(Service::Instagram).await.unwrap_err();
+        assert_eq!((failure.is_certain(), failure.why()), (true, Why::Link), "{failure:?}");
+        assert_eq!(rig.fake.calls(), ["GET /graph/debug_token"]);
     }
 }
 

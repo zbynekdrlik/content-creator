@@ -19,6 +19,7 @@ mod proof;
 mod reading;
 mod secrets;
 mod session;
+mod share;
 mod tiktok;
 mod video;
 mod youtube;
@@ -201,11 +202,13 @@ pub struct Settings {
     pub google_login: String,
     /// Of Instagram and Facebook.
     pub graph: String,
-    pub instagram_upload: String,
     pub facebook_upload: String,
     pub tiktok: String,
     /// `public`, `unlisted` or `private`.
     pub youtube_privacy: String,
+    /// The program that makes a public address for a file, with its arguments; the path of the file
+    /// comes after them.
+    pub share: Vec<String>,
     /// Its permission to publish can delete too, so it is off unless the owner says otherwise.
     pub is_facebook_on: bool,
     /// Shortens every wait. Only for tests.
@@ -228,12 +231,12 @@ impl Settings {
             google_login: "https://oauth2.googleapis.com".into(),
             // https://developers.facebook.com/docs/instagram-platform/content-publishing/
             graph: "https://graph.facebook.com/v27.0".into(),
-            instagram_upload: "https://rupload.facebook.com/ig-api-upload/v27.0".into(),
             // https://developers.facebook.com/docs/video-api/guides/reels-publishing/
             facebook_upload: "https://rupload.facebook.com/video-upload/v27.0".into(),
             // https://developers.tiktok.com/doc/content-posting-api-reference-upload-video
             tiktok: "https://open.tiktokapis.com".into(),
             youtube_privacy: "public".into(),
+            share: Vec::new(),
             is_facebook_on: false,
             wait: None,
         }
@@ -250,10 +253,11 @@ impl Settings {
             google_consent: format!("{base}/google/consent"),
             google_login: format!("{base}/google"),
             graph: format!("{base}/graph"),
-            instagram_upload: format!("{base}/rupload/instagram"),
             facebook_upload: format!("{base}/rupload/facebook"),
             tiktok: format!("{base}/tiktok"),
             youtube_privacy: "public".into(),
+            // `cc-fake` reads the file behind it.
+            share: vec!["printf".into(), "https://files.invalid%s".into()],
             is_facebook_on: false,
             wait: Some(Duration::from_millis(20)),
         }
