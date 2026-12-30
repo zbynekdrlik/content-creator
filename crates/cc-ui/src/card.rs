@@ -374,7 +374,7 @@ pub fn Card(
                 <Outcome service post state />
             </Show>
             <div class="result" role="status">
-                <plan::Told service plan can_press=is_pressable />
+                <plan::Told plan can_press=is_pressable />
             </div>
             <Show when=move || is_waiting.get()>
                 {move || {
@@ -586,9 +586,11 @@ fn How(
                 "Na {} sa video nahráva ručne: stiahnite ho, skopírujte popis a zverejnite ho v aplikácii.",
                 service.name(),
             ),
-            // TikTok takes no text from us, so the person carries it over.
-            Connection::Ready if service == Service::Tiktok => {
-                "Na TikToku sa video nezverejní hneď: príde ako správa do aplikácie TikTok. Tam ho otvoríte, vložíte skopírovaný popis a zverejníte.".into()
+            Connection::Ready if post.with(|p| p.as_ref().is_some_and(|p| p.is_marked_as_ai)) => {
+                format!(
+                    "{} pri videu ukáže, že obsahuje obrázky vytvorené umelou inteligenciou.",
+                    service.name(),
+                )
             }
             Connection::Ready => return ().into_any(),
         };

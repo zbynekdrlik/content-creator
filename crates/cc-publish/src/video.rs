@@ -5,7 +5,7 @@ use std::os::unix::fs::{FileExt as _, MetadataExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use aws_lc_rs::digest::{Context, SHA256};
+use aws_lc_rs::digest::{Context, SHA256, digest};
 use futures_util::{Stream, stream};
 use reqwest::header::CONTENT_LENGTH;
 use reqwest::{Body, RequestBuilder};
@@ -83,6 +83,7 @@ pub struct Video {
     stamp: Stamp,
     size: u64,
     fingerprint: String,
+    is_made_with_ai: bool,
 }
 
 impl Videos {
@@ -102,7 +103,13 @@ impl Videos {
             Some(fingerprint) => fingerprint,
             None => fingerprint(&file)?,
         };
-        let video = Video { file: Arc::new(file), stamp, size: about.len(), fingerprint };
+        let video = Video {
+            file: Arc::new(file),
+            stamp,
+            size: about.len(),
+            fingerprint,
+            is_made_with_ai: false,
+        };
         if !video.is_untouched() {
             return Err(io::Error::other("the video is being written"));
         }
@@ -112,7 +119,24 @@ impl Videos {
     }
 }
 
+impl Video {
+    /// What `clip.json` says about its pictures, for a service that wants to know.
+    #[must_use]
+    pub fn made_with_ai(self, is_made_with_ai: bool) -> Self {
+        Self { is_made_with_ai, ..self }
+    }
+
+    pub(crate) const fn is_made_with_ai(&self) -> bool {
+        self.is_made_with_ai
+    }
+}
+
 /// SHA-256 as letters.
+pub fn print_of(bytes: &[u8]) -> String {
+    digest(&SHA256, bytes).as_ref().iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The same of a file.
 fn fingerprint(file: &File) -> io::Result<String> {
     let mut hash = Context::new(&SHA256);
     let mut part = vec![0; PART];

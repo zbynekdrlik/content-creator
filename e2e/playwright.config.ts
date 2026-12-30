@@ -52,6 +52,8 @@ const server = (port: number, more: Record<string, string>) => ({
     CC_PAGE: '../crates/cc-ui/dist',
     // Every service at the fake; see `Settings::all_at`.
     CC_SERVICES_AT: `http://127.0.0.1:${FAKE}`,
+    // All tests publish on the same few servers.
+    CC_MOST_A_DAY: '1000',
     ...more,
   },
 });

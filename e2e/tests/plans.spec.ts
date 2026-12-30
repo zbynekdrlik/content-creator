@@ -215,13 +215,13 @@ test('while a plan waits, a press and a new text are refused by the server too',
   await expect(card.getByRole('button', { name: 'Zverejniť' })).toBeEnabled();
 });
 
-test('TikTok gets it into the app, and an open note is told', async ({ clip }) => {
+test('an open note is told before a plan is made', async ({ clip }) => {
   const at = inHours(3);
   const card = (await clip.open()).card('tiktok');
   await clip.note('Titulky sú malé');
   await card.getByRole('button', { name: 'Naplánovať' }).click();
   await choose(card, at);
-  await expect(card.getByText(`Do aplikácie TikTok príde ${at.words}`)).toBeVisible();
+  await expect(card.getByText(`Vyjde ${at.words}`)).toBeVisible();
   await card.getByRole('button', { name: 'Potvrdiť plán' }).click();
   await expect(card.getByText('K videu je otvorená pripomienka. Naozaj naplánovať túto verziu?')).toBeVisible();
   await card.getByRole('button', { name: 'Späť' }).click();

@@ -32,6 +32,7 @@ pub struct Store {
     db: Mutex<Connection>,
     /// Held for as long as the server lives, so that no other one works on the same data.
     _lock: File,
+    most_a_day: u32,
 }
 
 /// A clip on one service, as it is kept.
@@ -185,6 +186,22 @@ fn begin_attempt(row: &mut Row, seen: &Text) -> Result<(), api::Error> {
     Ok(())
 }
 
+/// How often something can go out to one service in 24 hours, whoever or whatever asks for it. We
+/// have about ten clips a month: more in a day is a mistake.
+const MOST_A_DAY: u32 = 5;
+
+fn not_too_many(db: &Connection, service: Service, most: u32) -> Result<(), api::Error> {
+    let pressed: u32 = db
+        .query_row(
+            "SELECT count(*) FROM audit WHERE service = ? AND what = 'pressed'
+             AND at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 day')",
+            params![service.key()],
+            |row| row.get(0),
+        )
+        .map_err(|e| broken(&e))?;
+    if pressed >= most { Err(api::Error::State(Refusal::TooMany)) } else { Ok(()) }
+}
+
 /// Whether the clip has no open note newer than `seen`, the newest one that the person was shown.
 fn all_notes_seen(db: &Connection, clip: &str, seen: i64) -> Result<(), api::Error> {
     let is_one = db.query_row(
@@ -236,7 +253,13 @@ impl Store {
             step.pragma_update(None, "user_version", u32::try_from(number + 1)?)?;
             step.commit()?;
         }
-        Ok(Self { db: Mutex::new(db), _lock: lock })
+        Ok(Self { db: Mutex::new(db), _lock: lock, most_a_day: MOST_A_DAY })
+    }
+
+    /// Another number than [`MOST_A_DAY`], for tests.
+    #[must_use]
+    pub fn with_most_a_day(self, most_a_day: u32) -> Self {
+        Self { most_a_day, ..self }
     }
 
     fn db(&self) -> MutexGuard<'_, Connection> {
@@ -326,6 +349,7 @@ impl Store {
         self.change(of, About::Press, who, "pressed", |row, db| {
             plans::is_free(db, of)?;
             begin_attempt(row, seen)?;
+            not_too_many(db, of.service, self.most_a_day)?;
             all_notes_seen(db, of.clip, seen_note)
         })
     }
@@ -693,6 +717,28 @@ mod tests {
         });
         assert_eq!(good, 1);
         assert_eq!(store.audit("klip", Service::Instagram).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn no_more_than_a_few_go_out_in_a_day() {
+        let (_folder, store) = store();
+        let one = text("a");
+        let press = |clip: &str, service| {
+            store.press(Of { clip, service, proposal: &one }, "Jana", &one, 0).map(|_| ())
+        };
+        for number in 0..MOST_A_DAY {
+            press(&format!("klip-{number}"), Service::Tiktok).unwrap();
+        }
+        assert_eq!(press("dalsi", Service::Tiktok), Err(api::Error::State(Refusal::TooMany)));
+        // Nothing is left of the refused one, and the other services go on.
+        let of = Of { clip: "dalsi", service: Service::Tiktok, proposal: &one };
+        assert_eq!(store.post(of).unwrap().state, State::Draft);
+        press("dalsi", Service::Youtube).unwrap();
+        let day = "UPDATE audit SET at = strftime('%Y-%m-%dT%H:%M:%SZ', at, '-1 day')";
+        // Only here: nobody can change the audit.
+        store.db().execute("DROP TRIGGER audit_is_not_changed", []).unwrap();
+        store.db().execute(day, []).unwrap();
+        press("dalsi", Service::Tiktok).unwrap();
     }
 
     #[test]

@@ -59,8 +59,8 @@ pub fn Choose(
         Some(at) => {
             let when = words::moment(at, this_year());
             view! {
-                <p><strong>{words::goes_out(service, &when)}</strong></p>
-                <p class="quiet">{words::some_minutes(service)}</p>
+                <p><strong>{words::goes_out(&when)}</strong></p>
+                <p class="quiet">{words::SOME_MINUTES}</p>
             }
             .into_any()
         }
@@ -157,7 +157,6 @@ pub fn Choose(
 /// What is planned, or what came of it.
 #[component]
 pub fn Told(
-    service: Service,
     plan: Memo<Option<api::Plan>>,
     /// Nothing stands in the way of another try.
     can_press: Memo<bool>,
@@ -170,8 +169,8 @@ pub fn Told(
             PlanState::Waiting => {
                 let told = match &plan.stop {
                     None => view! {
-                        <p><strong>{words::goes_out(service, &words::moment(plan.at, year))}</strong></p>
-                        <p class="quiet">{words::some_minutes(service)}</p>
+                        <p><strong>{words::goes_out(&words::moment(plan.at, year))}</strong></p>
+                        <p class="quiet">{words::SOME_MINUTES}</p>
                     }
                     .into_any(),
                     Some(stop) => view! {

@@ -1,4 +1,4 @@
-import { rmSync, statSync } from 'node:fs';
+import { readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SERVICES, expect, test } from './rig';
 
@@ -9,6 +9,7 @@ for (const [service, link] of [
   ['instagram', /^https:\/\/www\.instagram\.com\/reel\//],
   ['facebook', /^https:\/\/www\.facebook\.com\/reel\//],
   ['facebook2', /^https:\/\/www\.facebook\.com\/reel\//],
+  ['tiktok', /^https:\/\/www\.tiktok\.com\//],
 ] as const) {
   test(`a press publishes on ${service} exactly once`, async ({ page, clip }) => {
     await clip.behave(service, 'slow');
@@ -27,24 +28,28 @@ for (const [service, link] of [
     ]);
     // Nothing else went with it, not to the other page on Facebook either.
     for (const other of SERVICES) {
-      if (other !== service && other !== 'tiktok') expect(await clip.published(other)).toHaveLength(0);
+      if (other !== service) expect(await clip.published(other)).toHaveLength(0);
     }
-    await expect(clip.card('tiktok').getByText('Čaká na zverejnenie')).toBeVisible();
+    const other = clip.card(service === 'tiktok' ? 'instagram' : 'tiktok');
+    await expect(other.getByText('Čaká na zverejnenie')).toBeVisible();
 
     await page.reload();
     await expect(card.getByText('Zverejnené', { exact: true })).toBeVisible();
   });
 }
 
-test('TikTok has it in the app, and the page says so', async ({ clip }) => {
-  const before = (await clip.published('tiktok')).length;
-  const card = (await clip.open()).card('tiktok');
+test('TikTok is told about pictures made by a model, and the card says so', async ({ clip }) => {
+  const file = join(clip.folder, 'clip.json');
+  const about = JSON.parse(readFileSync(file, 'utf8'));
+  writeFileSync(file, JSON.stringify({ ...about, made_with_ai: true }));
+  await clip.open();
+  await expect(clip.card('youtube').getByText('umelou inteligenciou')).toHaveCount(0);
+  const card = clip.card('tiktok');
+  await expect(card.getByText('TikTok pri videu ukáže, že obsahuje obrázky vytvorené umelou inteligenciou.')).toBeVisible();
   await card.getByRole('button', { name: 'Zverejniť' }).click();
-  await expect(card.getByText('Odoslané do aplikácie')).toBeVisible();
-  await expect(card.getByText('Video čaká v aplikácii TikTok')).toBeVisible();
-  // The text is still to be carried over.
-  await expect(card.getByRole('button', { name: 'Kopírovať popis' })).toBeEnabled();
-  expect(await clip.published('tiktok')).toHaveLength(before + 1);
+  await expect(card.getByText('Zverejnené', { exact: true })).toBeVisible();
+  // The fake keeps the mark in the title, which TikTok has none of.
+  expect((await clip.published('tiktok')).map((video) => video.title)).toEqual(['AI']);
 });
 
 test('a second press is refused, also from another window', async ({ page, clip, context }) => {

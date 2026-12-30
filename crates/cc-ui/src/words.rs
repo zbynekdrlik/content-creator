@@ -38,7 +38,6 @@ const fn label(service: Service, state: State, by_hand: bool) -> &'static str {
         (State::Draft, _) if by_hand => "Nahráva sa ručne",
         (State::Draft, _) => "Čaká na zverejnenie",
         (State::Publishing, _) => "Zverejňuje sa…",
-        (State::Published, Service::Tiktok) => "Odoslané do aplikácie",
         (State::Published, _) => "Zverejnené",
         (State::Failed, _) => "Nepodarilo sa",
         (State::Unknown, _) => "Treba skontrolovať",
@@ -72,21 +71,12 @@ pub fn time_of(at: DateTime) -> String {
 }
 
 /// What a plan does. `when` is a [`moment`].
-pub fn goes_out(service: Service, when: &str) -> String {
-    match service {
-        Service::Tiktok => format!("Do aplikácie TikTok príde {when}"),
-        _ => format!("Vyjde {when}"),
-    }
+pub fn goes_out(when: &str) -> String {
+    format!("Vyjde {when}")
 }
 
-pub const fn some_minutes(service: Service) -> &'static str {
-    match service {
-        Service::Tiktok => {
-            "Bude tam o niekoľko minút neskôr, keď sa video nahrá. Zverejníte ho potom v aplikácii."
-        }
-        _ => "Vidieť ho bude o niekoľko minút neskôr, keď sa nahrá a služba ho spracuje.",
-    }
-}
+pub const SOME_MINUTES: &str =
+    "Vidieť ho bude o niekoľko minút neskôr, keď sa nahrá a služba ho spracuje.";
 
 /// In the list, of a plan that `stop` stands against. The card says it with advice.
 pub fn stopped(stop: &Stop, is_due: bool) -> String {
@@ -129,9 +119,6 @@ pub fn meaning(service: Service, state: State) -> Option<String> {
             "Video sa odosiela, môže to trvať niekoľko minút. Stránku môžete zavrieť.".into()
         }
         State::Failed => "Nič sa nezverejnilo. Môžete to skúsiť znova.".into(),
-        State::Unknown if service == Service::Tiktok => {
-            "Nevieme, či video prišlo do aplikácie TikTok. Pozrite sa v nej medzi správy a potom vyberte, čo ste tam našli.".into()
-        }
         State::Unknown => format!(
             "Nevieme, či sa video zverejnilo. Pozrite sa na účet {} a potom vyberte, čo ste tam našli.",
             service.name()
@@ -350,7 +337,7 @@ mod tests {
     #[test]
     fn a_planned_time_is_a_whole_sentence() {
         let at = |day, hour| jiff::civil::date(2026, 12, day).at(hour, 5, 0, 0);
-        let told = goes_out(Service::Youtube, &moment(at(29, 19), 2026));
+        let told = goes_out(&moment(at(29, 19), 2026));
         assert_eq!(told.replace('\u{a0}', " "), "Vyjde v utorok 29. 12. o 19:05");
         let days = [
             "v pondelok",
@@ -367,7 +354,6 @@ mod tests {
         }
         // In another year it is told which.
         assert!(moment(at(29, 19), 2025).contains("12.\u{a0}2026 o"));
-        assert!(goes_out(Service::Tiktok, "v utorok").contains("aplikácie TikTok"));
         assert_eq!(time_of(at(29, 9)), "09:05");
     }
 
@@ -466,18 +452,6 @@ mod tests {
         for why in [server::SILENT, "Tento klip už na serveri nie je."] {
             assert!(not_sent(why.into()).contains("ostal v políčku"));
         }
-    }
-
-    #[test]
-    fn an_unknown_result_on_tiktok_is_looked_for_in_the_app() {
-        let told = meaning(Service::Tiktok, State::Unknown).unwrap();
-        assert!(told.contains("medzi správy") && !told.contains("zverejnilo"));
-    }
-
-    #[test]
-    fn what_waits_in_tiktok_is_not_called_published() {
-        assert_eq!(label(Service::Youtube, State::Published, false), "Zverejnené");
-        assert_ne!(label(Service::Tiktok, State::Published, false), "Zverejnené");
     }
 
     #[test]

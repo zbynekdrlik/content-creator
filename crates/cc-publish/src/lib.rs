@@ -60,8 +60,8 @@ pub enum Note {
     NotPublic,
     /// Instagram left the text out.
     NoCaption,
-    /// It waits in the inbox of the TikTok app.
-    InInbox,
+    /// TikTok has taken it, and nobody has seen it there yet.
+    NotSeenYet,
 }
 
 impl Note {
@@ -74,8 +74,8 @@ impl Note {
             Self::NoCaption => {
                 "Video je na Instagrame, ale bez popisu. Doplňte ho v aplikácii Instagram."
             }
-            Self::InInbox => {
-                "Video čaká v aplikácii TikTok medzi správami. Otvorte ho tam, vložte popis a zverejnite ho."
+            Self::NotSeenYet => {
+                "TikTok video prijal, ale ešte nepotvrdil, že je verejné. Pozrite sa naň v aplikácii TikTok."
             }
         }
     }
@@ -203,7 +203,8 @@ pub struct Settings {
     /// Of Instagram and Facebook.
     pub graph: String,
     pub facebook_upload: String,
-    pub tiktok: String,
+    /// It publishes on TikTok for us.
+    pub zernio: String,
     /// `public`, `unlisted` or `private`.
     pub youtube_privacy: String,
     /// The program that makes a public address for a file, with its arguments; the path of the file
@@ -233,8 +234,8 @@ impl Settings {
             graph: "https://graph.facebook.com/v27.0".into(),
             // https://developers.facebook.com/docs/video-api/guides/reels-publishing/
             facebook_upload: "https://rupload.facebook.com/video-upload/v27.0".into(),
-            // https://developers.tiktok.com/doc/content-posting-api-reference-upload-video
-            tiktok: "https://open.tiktokapis.com".into(),
+            // https://docs.zernio.com/v2
+            zernio: "https://api.zernio.com/v2".into(),
             youtube_privacy: "public".into(),
             share: Vec::new(),
             is_facebook_on: false,
@@ -254,7 +255,7 @@ impl Settings {
             google_login: format!("{base}/google"),
             graph: format!("{base}/graph"),
             facebook_upload: format!("{base}/rupload/facebook"),
-            tiktok: format!("{base}/tiktok"),
+            zernio: format!("{base}/zernio"),
             youtube_privacy: "public".into(),
             // `cc-fake` reads the file behind it.
             share: vec!["printf".into(), "https://files.invalid%s".into()],
@@ -280,8 +281,7 @@ pub struct Services {
     accounts: Accounts,
     settings: Settings,
     http: reqwest::Client,
-    /// One clip at a time to each. TikTok gives a new login at every use, so two at once would
-    /// take it from each other.
+    /// One clip at a time to each.
     busy: [Mutex<()>; Service::ALL.len()],
     /// The logins that were refused for their permissions, by the time they were written.
     refused: std::sync::Mutex<BTreeMap<Service, (Option<SystemTime>, Why)>>,
@@ -316,7 +316,7 @@ macro_rules! with_client {
             }
             Service::Tiktok => {
                 let (account, written) = accounts.read_at($service).ok_or_else(gone)?;
-                let $client = tiktok::Tiktok::new($tools, accounts, account, written);
+                let $client = tiktok::Tiktok::new($tools, account, written);
                 $run
             }
         }

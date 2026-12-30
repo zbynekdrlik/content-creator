@@ -13,7 +13,7 @@ pub enum State {
     #[default]
     Draft,
     Publishing,
-    /// Out. On TikTok it means that the video waits in the inbox of the app.
+    /// Out.
     Published,
     /// Surely not out, so it may be tried again.
     Failed,
@@ -39,6 +39,8 @@ pub enum Refusal {
     OpenNote,
     /// There is an open note that the page has not shown to the person.
     UnseenNote,
+    /// So many went to this service today that something may be wrong.
+    TooMany,
     /// This is about a plan that does not wait any more, or was moved.
     OldPlan,
 }

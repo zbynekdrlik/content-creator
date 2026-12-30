@@ -5,8 +5,7 @@
 //!   <https://developers.facebook.com/docs/video-api/guides/reels-publishing/>
 //! - YouTube, a title of 100 characters, a description of 5000, neither with `<` or `>`:
 //!   <https://developers.google.com/youtube/v3/docs/videos>
-//! - TikTok, 2200 UTF-16 units. This is the limit of a caption of a direct post; a draft takes no
-//!   caption at all, but the person pastes this text into the same field in the app:
+//! - TikTok, 2200 UTF-16 units:
 //!   <https://developers.tiktok.com/doc/content-posting-api-reference-direct-post>
 
 use crate::{Service, Text};
