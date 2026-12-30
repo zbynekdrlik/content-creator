@@ -42,7 +42,7 @@ pub async fn share(tools: Tools<'_>, video: &Video) -> Result<Shared, Trouble> {
     let ended = ended.map_err(|_| wrong("CC_SHARE took too long".into()))?;
     let ended = ended.map_err(|e| wrong(format!("CC_SHARE: {e}")))?;
     let told = String::from_utf8_lossy(&ended.stdout);
-    let address = told.lines().map(str::trim).rfind(|line| line.starts_with("https://"));
+    let address = told.split_whitespace().rfind(|word| word.starts_with("https://"));
     match address {
         Some(address) if ended.status.success() => {
             // Whoever has it can watch the video, also when it does not go out in the end.
