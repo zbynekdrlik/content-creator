@@ -290,7 +290,6 @@ async fn there_are_no_other_calls_than_these() {
         "PUT /youtube/session/{id}",
         "GET /graph/debug_token",
         "POST /graph/{node}/media",
-        "POST /rupload/instagram/{id}",
         "GET /graph/{node}",
         "POST /graph/{node}/media_publish",
         "POST /graph/{node}/video_reels",
@@ -373,6 +372,43 @@ async fn instagram_that_stumbles_is_waited_for() {
     rig.is_out_once(Service::Instagram);
     let begun = rig.fake.calls().iter().filter(|call| *call == "POST /graph/{node}/media").count();
     assert_eq!(begun, 1);
+}
+
+#[tokio::test]
+async fn instagram_takes_a_clip_as_long_as_ours() {
+    for seconds in [15, 55, 62] {
+        let rig = Rig::of(cc_fake::video(seconds, 100_000)).await;
+        rig.press(Service::Instagram).await.unwrap();
+        rig.is_out_once(Service::Instagram);
+    }
+}
+
+/// As `airuleset.py share --public` says it.
+#[tokio::test]
+async fn words_behind_the_public_address_are_no_part_of_it() {
+    let mut rig = Rig::new().await;
+    let told = "a line before\nhttps://files.invalid%s   [platí 14 dní]\n";
+    let share = vec!["printf".into(), told.into()];
+    let settings = Settings { share, ..rig.settings.clone() };
+    rig.services = Services::new(Some(rig.folder.path().into()), settings).unwrap();
+    rig.press(Service::Instagram).await.unwrap();
+    rig.is_out_once(Service::Instagram);
+}
+
+/// Instagram gets the video from an address, and without one nothing begins.
+#[tokio::test]
+async fn without_a_public_address_nothing_goes_to_instagram() {
+    let commands: [&[&str]; 5] =
+        [&[], &["false"], &["true"], &["echo", "http://plain.example"], &["/no/such/program"]];
+    for share in commands {
+        let mut rig = Rig::new().await;
+        let share = share.iter().map(ToString::to_string).collect();
+        let settings = Settings { share, ..rig.settings.clone() };
+        rig.services = Services::new(Some(rig.folder.path().into()), settings).unwrap();
+        let failure = rig.press(Service::Instagram).await.unwrap_err();
+        assert_eq!((failure.is_certain(), failure.why()), (true, Why::Link), "{failure:?}");
+        assert_eq!(rig.fake.calls(), ["GET /graph/debug_token"]);
+    }
 }
 
 #[tokio::test]

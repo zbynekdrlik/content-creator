@@ -35,6 +35,8 @@ pub enum Why {
     Unreachable,
     /// The file on our side.
     File,
+    /// There is no public address from which the service could fetch the video.
+    Link,
     /// Facebook takes no reel as long as this.
     TooLong,
 }
@@ -56,6 +58,7 @@ impl Why {
             Self::Refused => "Služba video odmietla.",
             Self::Unreachable => "Služba neodpovedala.",
             Self::File => "Súbor s videom sa nedá prečítať alebo sa počas odosielania zmenil.",
+            Self::Link => "Nepodarilo sa pripraviť odkaz, z ktorého si Instagram video stiahne.",
             Self::TooLong => "Video je dlhšie ako 90 sekúnd a také Facebook ako reel neprijme.",
         }
     }

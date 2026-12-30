@@ -1,6 +1,8 @@
-//! <https://developers.facebook.com/docs/instagram-platform/content-publishing/> and
-//! <https://developers.facebook.com/docs/instagram-platform/content-publishing/resumable-uploads/>,
-//! read on 28.12.2026. Nobody sees anything before the call of `media_publish`.
+//! <https://developers.facebook.com/docs/instagram-platform/content-publishing/>, read on
+//! 30.12.2026. Nobody sees anything before the call of `media_publish`.
+//!
+//! Instagram fetches the video itself. When the bytes are sent to `rupload.facebook.com`, it works
+//! on them before it answers, and gives up over a clip as long as ours.
 
 use std::time::{Duration, SystemTime};
 
@@ -9,6 +11,7 @@ use cc_core::Text;
 use crate::http::{Answer, SHORT, send, send_out};
 use crate::meta::{Graph, is_not_ready};
 use crate::proof::{Before, Failure, NotOut, Trouble, Why};
+use crate::share::share;
 use crate::{Done, Keep, Look, Note, Publish, Tools, Video, kept, permissions};
 
 /// How often it is published when Instagram says that the video is not ready after all. It is the
@@ -70,9 +73,10 @@ impl Instagram<'_> {
     ) -> Result<String, Trouble> {
         let Tools { http, settings, .. } = self.tools();
         let at = format!("{}/{}/media", settings.graph, self.0.account.account_id);
+        let shared = share(self.tools(), video).await?;
         let begin = http.post(at).form(&[
             ("media_type", "REELS"),
-            ("upload_type", "resumable"),
+            ("video_url", &shared.address),
             ("caption", &text.text),
         ]);
         let begun = self.0.ask(token, begin).await?;
@@ -80,8 +84,6 @@ impl Instagram<'_> {
             return Err(Trouble::new(Why::Refused, begun.told()));
         };
         kept(keep, &container)?;
-        let at = format!("{}/{container}", settings.instagram_upload);
-        self.0.upload(token, at, video).await?;
         Ok(container)
     }
 }
