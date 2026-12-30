@@ -376,6 +376,15 @@ async fn instagram_that_stumbles_is_waited_for() {
 }
 
 #[tokio::test]
+async fn instagram_takes_a_clip_as_long_as_ours() {
+    for seconds in [15, 55, 62] {
+        let rig = Rig::of(cc_fake::video(seconds, 100_000)).await;
+        rig.press(Service::Instagram).await.unwrap();
+        rig.is_out_once(Service::Instagram);
+    }
+}
+
+#[tokio::test]
 async fn facebook_takes_ninety_seconds() {
     let rig = Rig::of(cc_fake::video(90, 1000)).await;
     rig.press(Service::Facebook).await.unwrap();

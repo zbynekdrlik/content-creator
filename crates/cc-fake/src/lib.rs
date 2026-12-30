@@ -279,6 +279,13 @@ pub fn video(seconds: u32, size: usize) -> Vec<u8> {
     file
 }
 
+/// How long a file of [`video`] plays.
+fn seconds(file: &[u8]) -> u32 {
+    let length = file.windows(4).position(|name| name == b"mvhd").map(|at| at + 4 + 16);
+    let length = length.and_then(|at| file.get(at..at + 4)?.try_into().ok());
+    length.map_or(0, |length| u32::from_be_bytes(length) / 1000)
+}
+
 /// Writes the application that this fake's Google knows, as Google gives it for download.
 ///
 /// # Errors
@@ -1044,6 +1051,13 @@ async fn instagram_bytes(
     if !is_right || mode == Mode::Refuse {
         let why = json!({ "retriable": false, "type": "ProcessingFailedError",
             "message": text_of(&headers, "authorization") });
+        return refusal(StatusCode::BAD_REQUEST, json!({ "debug_info": why }));
+    }
+    // It works on the video before it answers, and gives up over one as long as our clips:
+    // https://github.com/zbynekdrlik/content-creator/issues/2#issuecomment-8220099185
+    if seconds(&body) >= 40 {
+        let why = json!({ "retriable": false, "type": "ProcessingFailedError",
+            "message": "Request processing failed" });
         return refusal(StatusCode::BAD_REQUEST, json!({ "debug_info": why }));
     }
     fake.take(id, &body);
