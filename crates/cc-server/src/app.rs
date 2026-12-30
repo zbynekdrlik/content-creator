@@ -294,6 +294,7 @@ impl App {
             .route("/api/clips/{slug}/{service}/plan/move", post(plans::shift))
             .route("/api/clips/{slug}/{service}/plan/cancel", post(plans::cancel))
             .route("/api/clips/{slug}/{service}/looked", post(looked))
+            .route("/api/clips/{slug}/{service}/already", post(already))
             .route("/api/clips/{slug}/{service}/take-back", post(take_back))
             .route("/api/changes", get(changes))
             .route("/api/connect/youtube", post(connect))
@@ -838,6 +839,19 @@ async fn looked(
     app.0.store.looked(&attempt, &who, what, after)?;
     app.tell(&slug);
     app.answer_open(slug).await
+}
+
+async fn already(
+    State(app): State<App>,
+    Extension(Who(who)): Extension<Who>,
+    Path((slug, service)): Path<(String, String)>,
+    Json(api::Already { attempt }): Json<api::Already>,
+) -> Answer<api::Clip> {
+    let (found, service, proposal) = app.find(&slug, &service)?;
+    let of = Of { clip: &slug, service, proposal: &proposal };
+    app.0.store.already_out(of, &who, attempt)?;
+    app.tell(&slug);
+    app.answer(found).await
 }
 
 async fn take_back(

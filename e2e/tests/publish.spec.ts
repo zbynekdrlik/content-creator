@@ -1,6 +1,6 @@
 import { readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { SERVICES, expect, test } from './rig';
+import { SERVICES, expect, fits, test } from './rig';
 
 const size = () => statSync(join(process.env.E2E_FOLDER!, 'test.mp4')).size;
 
@@ -50,6 +50,22 @@ test('TikTok is told about pictures made by a model, and the card says so', asyn
   await expect(card.getByText('Zverejnené', { exact: true })).toBeVisible();
   // The fake keeps the mark in the title, which TikTok has none of.
   expect((await clip.published('tiktok')).map((video) => video.title)).toEqual(['AI']);
+});
+
+test('a clip that was put out by hand is marked and does not go out again', async ({ page, clip }) => {
+  const card = (await clip.open()).card('tiktok');
+  await card.getByRole('button', { name: 'Už je tam zverejnené' }).click();
+  await expect(card.getByText('Zverejnené', { exact: true })).toBeVisible();
+  await expect(card.getByText('Že je video zverejnené, potvrdil človek, nie služba.')).toBeVisible();
+  for (const name of ['Zverejniť', 'Naplánovať', 'Už je tam zverejnené']) {
+    await expect(card.getByRole('button', { name, exact: true })).toHaveCount(0);
+  }
+  await fits(page);
+  expect(await clip.published('tiktok')).toHaveLength(0);
+  await expect(clip.card('youtube').getByRole('button', { name: 'Zverejniť' })).toBeEnabled();
+  await card.getByRole('button', { name: 'To bol omyl' }).click();
+  await card.getByRole('button', { name: 'Video tam nie je' }).click();
+  await expect(card.getByRole('button', { name: 'Zverejniť' })).toBeEnabled();
 });
 
 test('a second press is refused, also from another window', async ({ page, clip, context }) => {

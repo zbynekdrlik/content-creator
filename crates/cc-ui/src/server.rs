@@ -138,6 +138,12 @@ pub async fn take_back(slug: &str, service: Service, attempt: i64) -> Answer<api
     give(Request::post(&at), &api::TakeBack { attempt }).await
 }
 
+/// The clip is out by another way.
+pub async fn already(slug: &str, service: Service, attempt: i64) -> Answer<api::Clip> {
+    let at = format!("{}/already", post(slug, service));
+    give(Request::post(&at), &api::Already { attempt }).await
+}
+
 pub async fn looked(slug: &str, service: Service, looked: api::Looked) -> Answer<api::Clip> {
     give(Request::post(&format!("{}/looked", post(slug, service))), &looked).await
 }
