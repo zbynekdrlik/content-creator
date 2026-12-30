@@ -52,6 +52,8 @@ const server = (port: number, more: Record<string, string>) => ({
     CC_PAGE: '../crates/cc-ui/dist',
     // Every service at the fake; see `Settings::all_at`.
     CC_SERVICES_AT: `http://127.0.0.1:${FAKE}`,
+    // All tests publish on the same few servers.
+    CC_MOST_A_DAY: '1000',
     ...more,
   },
 });
@@ -77,8 +79,6 @@ export default defineConfig({
       CC_ACCOUNTS: join(folder, 'accounts'),
       CC_FACEBOOK_ENABLED: '1',
       CC_LOOK_AFTER_SECONDS: '4',
-      // All tests share this server.
-      CC_MOST_A_DAY: '1000',
       CC_CLOCK_AHEAD: process.env.E2E_AHEAD,
       ...Object.fromEntries(
         ['instagram', 'facebook', 'facebook2', 'youtube', 'tiktok'].map((service) => [
