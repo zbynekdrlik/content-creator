@@ -1,4 +1,4 @@
-use cc_core::api::Purpose;
+use cc_core::api::{Purpose, Upload};
 use cc_core::stats::Statistics;
 use cc_core::talk::{LookedReply, Replied, SendReply, Talk};
 use cc_core::{Service, Text, api};
@@ -9,6 +9,7 @@ use gloo_net::websocket::futures::WebSocket;
 use gloo_timers::future::TimeoutFuture;
 use leptos::prelude::window;
 use serde::de::DeserializeOwned;
+use web_sys::Blob;
 
 /// With words for the person when it goes wrong.
 type Answer<T> = Result<T, String>;
@@ -146,6 +147,26 @@ pub async fn already(slug: &str, service: Service, attempt: i64) -> Answer<api::
 
 pub async fn looked(slug: &str, service: Service, looked: api::Looked) -> Answer<api::Clip> {
     give(Request::post(&format!("{}/looked", post(slug, service))), &looked).await
+}
+
+pub async fn begin_upload(what: &api::BeginUpload) -> Answer<Upload> {
+    give(Request::post("/api/uploads"), what).await
+}
+
+/// One part, which begins at `from`.
+pub async fn put_part(id: &str, from: u64, part: Blob) -> Answer<Upload> {
+    match Request::put(&format!("/api/uploads/{id}?at={from}")).body(part) {
+        Ok(request) => read(request.send().await).await,
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+pub async fn upload(id: &str) -> Answer<Upload> {
+    read(Request::get(&format!("/api/uploads/{id}")).send().await).await
+}
+
+pub async fn discard(slug: &str) -> Answer<()> {
+    read(Request::post(&format!("/api/clips/{slug}/discard")).send().await).await
 }
 
 /// Loads now, at every change that the server tells of, and after every break of the connection.

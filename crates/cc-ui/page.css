@@ -32,6 +32,16 @@ footer { display: flex; justify-content: space-between; gap: 16px; max-width: 10
 .top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .top .ws-key { display: flex; align-items: center; min-height: 44px; padding: 0 16px; color: inherit; text-decoration: none; }
 
+.top nav { display: flex; flex-wrap: wrap; justify-content: end; gap: 8px; }
+.card input[type=checkbox] { flex: none; width: 24px; height: 24px; margin: 0; accent-color: var(--accent); }
+.card input[type=file] { min-width: 0; }
+.tick { display: flex; align-items: center; gap: 12px; min-height: 44px; }
+.card .tick { color: var(--text); font-size: 16px; }
+.tick .label { margin-left: auto; }
+.tick.off { opacity: .6; }
+.bring { max-width: 560px; }
+progress { width: 100%; height: 14px; accent-color: var(--accent); }
+
 .back { display: inline-block; padding: 8px 0; text-decoration: none; }
 .one { display: grid; gap: 16px; }
 .watch { display: grid; gap: 10px; }

@@ -43,6 +43,8 @@ pub enum Refusal {
     UnseenNote,
     /// So many went to this service today that something may be wrong.
     TooMany,
+    /// Something of it is out or may be, or a plan waits, so it cannot be thrown away.
+    InUse,
     /// This is about a plan that does not wait any more, or was moved.
     OldPlan,
 }

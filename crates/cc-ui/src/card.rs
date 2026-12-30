@@ -41,6 +41,12 @@ impl Unsaved {
         Memo::new(move |_| all.with(|all| !all.is_empty()))
     }
 
+    /// Whether something written at this clip is not saved.
+    pub fn is_of(&self, slug: String) -> Memo<bool> {
+        let all = self.all;
+        Memo::new(move |_| all.with(|all| all.iter().any(|(of, _)| *of == slug)))
+    }
+
     fn with<T>(&self, use_it: impl FnOnce(&mut Drafts) -> T) -> T {
         use_it(&mut self.drafts.lock().unwrap_or_else(PoisonError::into_inner))
     }
@@ -248,7 +254,7 @@ pub fn Card(
                 choosing.set(None);
             });
             view! {
-                <Choose service choosing=now from has_open_note newest_note is_off=is_busy confirm back />
+                <Choose key=service.key() choosing=now from has_open_note newest_note is_off=is_busy confirm back />
             }
         })
     };

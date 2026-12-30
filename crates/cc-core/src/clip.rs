@@ -95,6 +95,9 @@ pub struct ClipFile {
     pub title: String,
     #[serde(default)]
     pub made_with_ai: bool,
+    /// A person has brought it to the page, and may throw it away there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub uploaded: bool,
     #[serde(default)]
     pub texts: BTreeMap<Service, Text>,
 }

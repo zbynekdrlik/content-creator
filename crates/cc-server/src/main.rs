@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use cc_publish::Services;
 use cc_server::notes::{self, End};
-use cc_server::{App, Clips, Config, Store, connect_youtube};
+use cc_server::{App, Clips, Config, Store, Uploads, connect_youtube};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing_subscriber::EnvFilter;
@@ -70,6 +70,8 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let config = Config::read(var)?;
     let listener = TcpListener::bind(("127.0.0.1", config.port)).await?;
     let mut store = Store::open(&config.data)?;
+    let uploads = config.data.join("uploads");
+    let uploads = Uploads::new(uploads, config.clips.clone(), config.encoder)?;
     if let Some(most) = config.most_a_day {
         store = store.with_most_a_day(most);
     }
@@ -83,7 +85,8 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         config.address,
         config.look_after,
     )?
-    .with_clock(config.clock);
+    .with_clock(config.clock)
+    .with_uploads(uploads);
     app.begin()?;
     app.begin_plans();
     app.begin_reading(READ_EVERY);

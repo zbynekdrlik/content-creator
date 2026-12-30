@@ -1,7 +1,7 @@
 //! The part of a card where a person chooses when the clip goes out, and sees what is planned.
 
+use cc_core::api;
 use cc_core::plan::{PlanState, WrongTime};
-use cc_core::{Service, api};
 use jiff::civil::DateTime;
 use leptos::prelude::*;
 use leptos::wasm_bindgen::JsValue;
@@ -33,7 +33,8 @@ pub enum Choosing {
 /// The day and the time, and the whole sentence before the person confirms it.
 #[component]
 pub fn Choose(
-    service: Service,
+    /// Of the fields, where more than one can be on the page.
+    key: &'static str,
     choosing: Choosing,
     /// Where the fields begin.
     from: Option<DateTime>,
@@ -93,8 +94,7 @@ pub fn Choose(
         Choosing::New => "Potvrdiť plán",
         Choosing::Move(_) => "Potvrdiť nový čas",
     };
-    let (day_id, time_id) =
-        (format!("plan-day-{}", service.key()), format!("plan-time-{}", service.key()));
+    let (day_id, time_id) = (format!("plan-day-{key}"), format!("plan-time-{key}"));
     let least = today.map(|now| now.date().to_string());
     view! {
         <div class="plan">

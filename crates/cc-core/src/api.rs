@@ -30,6 +30,8 @@ pub struct Clip {
     /// `clip.json` is not there or cannot be read. Such a clip has only the posts whose result is
     /// still open.
     pub is_broken: bool,
+    /// A person has brought it, and nothing of it is out or on its way: it can be thrown away.
+    pub can_discard: bool,
     /// The folder is not there any more; the clip stays until its results are known.
     pub is_gone: bool,
     pub posts: Vec<Post>,
@@ -218,6 +220,40 @@ pub struct Looked {
     /// The person was told that the service does not answer.
     #[serde(default)]
     pub is_silent: bool,
+}
+
+/// `POST /api/uploads`: a person brings a video of their own.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BeginUpload {
+    pub title: String,
+    /// The one text that every service begins with.
+    pub text: String,
+    /// A model has made pictures of it.
+    pub made_with_ai: bool,
+    /// Of the file, in bytes.
+    pub size: u64,
+}
+
+/// How far an upload is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Upload {
+    pub id: String,
+    /// So many bytes are there while they come, and the next part begins with this one.
+    pub there: u64,
+    pub stage: Stage,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Stage {
+    /// The bytes.
+    Coming,
+    /// Every byte is there, and it is made into a clip.
+    Working,
+    /// The slug of the clip.
+    Done(String),
+    /// Why it did not become one, in words.
+    Failed(String),
 }
 
 /// `POST /api/clips/{slug}/{service}/already`: the clip is out by another way.
@@ -458,6 +494,9 @@ impl Error {
             }
             Self::State(Refusal::TooMany) => {
                 "Za posledných 24 hodín sa sem už zverejňovalo 5-krát. Z bezpečnosti sa ďalšie video odošle až neskôr.".into()
+            }
+            Self::State(Refusal::InUse) => {
+                "Klip sa už niekde zverejnil alebo je naplánovaný, preto sa nedá zahodiť.".into()
             }
             Self::State(Refusal::OldPlan) => {
                 "Tento plán už neplatí, medzitým sa zmenil. Pozrite si, ako je na tom teraz.".into()
