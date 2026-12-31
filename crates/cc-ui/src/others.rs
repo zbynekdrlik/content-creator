@@ -1,7 +1,8 @@
 //! The question before a clip goes to an account where somebody also publishes by another way: is it
 //! there already? Our server knows only what it has sent itself.
 
-use cc_core::{Service, api};
+use cc_core::api::Visibility;
+use cc_core::{Service, Text, api};
 use jiff::civil::DateTime;
 use leptos::prelude::*;
 
@@ -15,22 +16,36 @@ pub enum Wanted {
     At(DateTime),
 }
 
+/// What the person had before them at the press. This goes out and nothing that came later.
+#[derive(Clone, PartialEq)]
+pub struct Seen {
+    pub posts: Vec<(Service, Text, Visibility)>,
+    pub fingerprint: String,
+    pub note: i64,
+}
+
 #[derive(Clone, PartialEq)]
 pub struct Question {
     service: Service,
-    wanted: Wanted,
+    pub wanted: Wanted,
+    pub seen: Seen,
     /// Nothing when the list could not be read.
     videos: Option<Vec<api::Other>>,
 }
 
 /// Nothing when there is nothing to ask about.
-pub async fn question(slug: &str, service: Service, wanted: Wanted) -> Option<Question> {
+pub async fn question(
+    slug: &str,
+    service: Service,
+    wanted: Wanted,
+    seen: &Seen,
+) -> Option<Question> {
     if !service.is_asked_for_others() {
         return None;
     }
     let videos = server::others(slug, service).await.ok();
     let is_empty = videos.as_ref().is_some_and(Vec::is_empty);
-    (!is_empty).then_some(Question { service, wanted, videos })
+    (!is_empty).then_some(Question { service, wanted, seen: seen.clone(), videos })
 }
 
 #[component]
@@ -40,13 +55,13 @@ pub fn Others(
     /// It is there.
     yes: Callback<()>,
     /// It is not there, and goes out as the person has wanted.
-    no: Callback<Wanted>,
+    no: Callback<Question>,
     back: Callback<()>,
     /// What else there is to know about "yes".
     #[prop(optional_no_strip)]
     more: Option<&'static str>,
 ) -> impl IntoView {
-    let Question { service, wanted, videos } = question;
+    let Question { service, wanted, videos, .. } = question.clone();
     let year = this_year();
     let one = |video: api::Other| {
         let picture = video.picture.map(|at| {
@@ -54,15 +69,20 @@ pub fn Others(
         });
         let when = video.at.map(|at| format!("Pridané {}", words::moment(at, year)));
         let text = if video.text.is_empty() { "Bez popisu".into() } else { video.text };
+        let link = (!video.link.is_empty()).then(|| {
+            view! {
+                <a href=video.link target="_blank" rel="noopener noreferrer">
+                    {words::open(service)}
+                </a>
+            }
+        });
         view! {
             <li>
                 {picture}
                 <div>
                     <p class="said">{text}</p>
                     <p class="quiet">{when}</p>
-                    <a href=video.link target="_blank" rel="noopener noreferrer">
-                        {words::open(service)}
-                    </a>
+                    {link}
                 </div>
             </li>
         }
@@ -71,6 +91,7 @@ pub fn Others(
         Some(videos) => view! {
             <p role="alert"><strong>{words::IS_IT_THERE}</strong></p>
             <ul>{videos.into_iter().map(one).collect_view()}</ul>
+            <p class="quiet">{words::NOT_ALL}</p>
         }
         .into_any(),
         None => view! { <p class="problem" role="alert">{words::OTHERS_UNKNOWN}</p> }.into_any(),
@@ -90,7 +111,7 @@ pub fn Others(
                 <button type="button" class="ws-key" disabled=is_off on:click=move |_| yes.run(())>
                     "Áno, už tam je"
                 </button>
-                <button type="button" class="ws-key main" disabled=is_off on:click=move |_| no.run(wanted)>
+                <button type="button" class="ws-key main" disabled=is_off on:click=move |_| no.run(question.clone())>
                     {label}
                 </button>
                 <button type="button" class="ws-key" on:click=move |_| back.run(())>

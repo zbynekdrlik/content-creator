@@ -24,15 +24,18 @@ use crate::{Done, Keep, Look, Note, OnAccount, Publish, Tools, Video, kept, perm
 /// minutes after publishing."
 const LOOKS_FOR_LINK: usize = 12;
 
-/// So many videos of the account are asked for.
-const OTHERS: &str = "20";
-/// A person waits for them.
-const PATIENCE: Duration = Duration::from_secs(20);
+/// So many videos of the account are asked for: the most that Zernio gives at once.
+const VIDEOS: &str = "100";
 
 pub struct Tiktok<'a> {
     tools: Tools<'a>,
     account: Zernio,
     written: SystemTime,
+}
+
+/// What stands after it says only who has asked.
+fn bare(address: &str) -> &str {
+    address.split('?').next().unwrap_or(address)
 }
 
 fn trouble(answer: &Answer) -> Trouble {
@@ -61,35 +64,24 @@ impl<'a> Tiktok<'a> {
     }
 
     /// The last videos of the account, the newest first. This only reads.
-    pub async fn on_account(&self) -> Result<Vec<OnAccount>, Trouble> {
+    pub async fn on_account(&self, key: &str) -> Result<Vec<OnAccount>, Trouble> {
         let at = self.at(&format!("accounts/{}/posts", self.account.account_id));
-        let request = self.tools.http.get(at).query(&[("limit", OTHERS)]);
-        let answer = send(request.bearer_auth(&self.account.api_key), PATIENCE).await?;
-        if !answer.is_good() {
-            return Err(trouble(&answer));
-        }
-        let told = answer.json();
+        let request = self.tools.http.get(at).query(&[("limit", VIDEOS)]);
+        let told = self.ask(key, request).await?.json();
+        // Not the answer itself: the list of videos does not belong into the log.
         let Some(all) = told["data"].as_array() else {
-            return Err(Trouble::new(Why::Refused, answer.told()));
+            return Err(Trouble::new(Why::Refused, "an answer without a list of videos"));
         };
         let web = |value: &Value| {
             value.as_str().filter(|at| at.starts_with("https://")).map(ToOwned::to_owned)
         };
-        let one = |post: &Value| {
-            // What stands after it says only who has asked.
-            let link = web(&post["permalink"])?.split('?').next()?.to_owned();
-            Some(OnAccount {
-                text: post["message"].as_str().unwrap_or_default().trim().into(),
-                at: post["createdTime"].as_str().and_then(|at| at.parse().ok()),
-                link,
-                picture: web(&post["picture"]),
-            })
+        let one = |post: &Value| OnAccount {
+            text: post["message"].as_str().unwrap_or_default().trim().into(),
+            at: post["createdTime"].as_str().and_then(|at| at.parse().ok()),
+            link: web(&post["permalink"]).map(|at| bare(&at).to_owned()).unwrap_or_default(),
+            picture: web(&post["picture"]),
         };
-        // One that cannot be read must not look like one that is not there.
-        all.iter()
-            .map(one)
-            .collect::<Option<_>>()
-            .ok_or_else(|| Trouble::new(Why::Refused, answer.told()))
+        Ok(all.iter().map(one).collect())
     }
 
     async fn post(&self, key: &str, id: &str) -> Result<Answer, Trouble> {
@@ -232,7 +224,10 @@ impl Publish for Tiktok<'_> {
             // "TikTok accepted the post but Zernio got no public post id."
             let is_unsure = one["publicPostUnconfirmed"] == true;
             return Look::Out(Done {
-                link: one["platformPostUrl"].as_str().filter(|l| !l.is_empty()).map(Into::into),
+                link: one["platformPostUrl"]
+                    .as_str()
+                    .filter(|l| !l.is_empty())
+                    .map(|l| bare(l).into()),
                 note: is_unsure.then_some(Note::NotSeenYet),
                 answer: post.told(),
             });

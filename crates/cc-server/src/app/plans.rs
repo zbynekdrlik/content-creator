@@ -231,10 +231,11 @@ pub async fn make(
     State(app): State<App>,
     Extension(Who(who)): Extension<Who>,
     Path((slug, service)): Path<(String, String)>,
-    Json(api::MakePlan { seen, fingerprint, at, visibility, seen_note }): Json<api::MakePlan>,
+    Json(plan): Json<api::MakePlan>,
 ) -> Answer<api::Clip> {
+    let api::MakePlan { seen, fingerprint, at, visibility, seen_note, knows_others } = plan;
     let (found, service, proposal) = app.find(&slug, &service)?;
-    app.can_go_out(service, &seen)?;
+    app.can_go_out(service, &seen, knows_others)?;
     app.watched(found, &fingerprint).await?;
     let now = app.0.services.visibility(service);
     if now != visibility {

@@ -350,7 +350,9 @@ async fn the_videos_on_tiktok_are_only_read() {
     std::fs::remove_file(rig.folder.path().join("tiktok.json")).unwrap();
     assert!(rig.services.on_tiktok().await.is_err());
     let calls: BTreeSet<_> = rig.fake.calls().into_iter().collect();
-    assert_eq!(calls, BTreeSet::from(["GET /zernio/accounts/{id}/posts".to_owned()]));
+    // The first says what the login may do.
+    let only = ["GET /zernio/accounts/{id}", "GET /zernio/accounts/{id}/posts"];
+    assert_eq!(calls, only.map(ToOwned::to_owned).into());
 }
 
 #[tokio::test]

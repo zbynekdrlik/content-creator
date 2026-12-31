@@ -173,6 +173,9 @@ pub struct MakePlan {
     pub visibility: Visibility,
     /// As in [`Press`].
     pub seen_note: i64,
+    /// As in [`Press`].
+    #[serde(default)]
+    pub knows_others: bool,
 }
 
 /// `POST /api/clips/{slug}/{service}/plan/move`
@@ -209,6 +212,10 @@ pub struct Press {
     /// is published, planned or moved: the person has not read it. This has no default, so that
     /// silence is never taken for "seen".
     pub seen_note: i64,
+    /// The person was asked whether the clip is there already by another way, or there was nothing to
+    /// ask about. Silence, as from a page that was opened long ago, is taken for no.
+    #[serde(default)]
+    pub knows_others: bool,
 }
 
 /// `POST /api/clips/{slug}/{service}/looked`
@@ -263,6 +270,7 @@ pub struct Other {
     pub text: String,
     /// On the wall in Bratislava.
     pub at: Option<DateTime>,
+    /// Empty when TikTok has not given it.
     pub link: String,
     pub picture: Option<String>,
 }

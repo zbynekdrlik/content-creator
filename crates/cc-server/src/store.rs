@@ -552,8 +552,6 @@ impl Store {
         Ok(open)
     }
 
-    /// The oldest first.
-    ///
     /// The addresses of all that this page has put out there.
     ///
     /// # Errors
@@ -568,6 +566,8 @@ impl Store {
         read().map_err(|e| broken(&e))
     }
 
+    /// The oldest first.
+    ///
     /// # Errors
     /// When the database is broken.
     pub fn audit(&self, clip: &str, service: Service) -> Result<Vec<Audit>, api::Error> {
