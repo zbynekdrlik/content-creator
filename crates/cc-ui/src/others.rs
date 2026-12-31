@@ -1,0 +1,102 @@
+//! The question before a clip goes to an account where somebody also publishes by another way: is it
+//! there already? Our server knows only what it has sent itself.
+
+use cc_core::{Service, api};
+use jiff::civil::DateTime;
+use leptos::prelude::*;
+
+use crate::plan::this_year;
+use crate::{server, words};
+
+/// What the person has pressed.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Wanted {
+    Now,
+    At(DateTime),
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Question {
+    service: Service,
+    wanted: Wanted,
+    /// Nothing when the list could not be read.
+    videos: Option<Vec<api::Other>>,
+}
+
+/// Nothing when there is nothing to ask about.
+pub async fn question(slug: &str, service: Service, wanted: Wanted) -> Option<Question> {
+    if !service.is_asked_for_others() {
+        return None;
+    }
+    let videos = server::others(slug, service).await.ok();
+    let is_empty = videos.as_ref().is_some_and(Vec::is_empty);
+    (!is_empty).then_some(Question { service, wanted, videos })
+}
+
+#[component]
+pub fn Others(
+    question: Question,
+    #[prop(into)] is_off: Signal<bool>,
+    /// It is there.
+    yes: Callback<()>,
+    /// It is not there, and goes out as the person has wanted.
+    no: Callback<Wanted>,
+    back: Callback<()>,
+    /// What else there is to know about "yes".
+    #[prop(optional_no_strip)]
+    more: Option<&'static str>,
+) -> impl IntoView {
+    let Question { service, wanted, videos } = question;
+    let year = this_year();
+    let one = |video: api::Other| {
+        let picture = video.picture.map(|at| {
+            view! { <img src=at alt="" width="72" height="96" referrerpolicy="no-referrer" /> }
+        });
+        let when = video.at.map(|at| format!("Pridané {}", words::moment(at, year)));
+        let text = if video.text.is_empty() { "Bez popisu".into() } else { video.text };
+        view! {
+            <li>
+                {picture}
+                <div>
+                    <p class="said">{text}</p>
+                    <p class="quiet">{when}</p>
+                    <a href=video.link target="_blank" rel="noopener noreferrer">
+                        {words::open(service)}
+                    </a>
+                </div>
+            </li>
+        }
+    };
+    let told = match videos {
+        Some(videos) => view! {
+            <p role="alert"><strong>{words::IS_IT_THERE}</strong></p>
+            <ul>{videos.into_iter().map(one).collect_view()}</ul>
+        }
+        .into_any(),
+        None => view! { <p class="problem" role="alert">{words::OTHERS_UNKNOWN}</p> }.into_any(),
+    };
+    let (when, label) = match wanted {
+        Wanted::Now => (None, "Nie je tam, zverejniť"),
+        Wanted::At(at) => {
+            (Some(words::goes_out(&words::moment(at, year))), "Nie je tam, naplánovať")
+        }
+    };
+    view! {
+        <div class="others">
+            {told}
+            {more.map(|more| view! { <p class="quiet">{more}</p> })}
+            {when.map(|when| view! { <p><strong>{when}</strong></p> })}
+            <div class="keys">
+                <button type="button" class="ws-key" disabled=is_off on:click=move |_| yes.run(())>
+                    "Áno, už tam je"
+                </button>
+                <button type="button" class="ws-key main" disabled=is_off on:click=move |_| no.run(wanted)>
+                    {label}
+                </button>
+                <button type="button" class="ws-key" on:click=move |_| back.run(())>
+                    "Späť"
+                </button>
+            </div>
+        </div>
+    }
+}

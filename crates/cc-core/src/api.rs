@@ -256,6 +256,17 @@ pub enum Stage {
     Failed(String),
 }
 
+/// `GET /api/clips/{slug}/{service}/others`: a list of the last videos on the account that did not go
+/// out through this page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Other {
+    pub text: String,
+    /// On the wall in Bratislava.
+    pub at: Option<DateTime>,
+    pub link: String,
+    pub picture: Option<String>,
+}
+
 /// `POST /api/clips/{slug}/{service}/already`: the clip is out by another way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Already {

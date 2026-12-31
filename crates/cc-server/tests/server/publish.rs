@@ -588,3 +588,27 @@ async fn what_is_out_by_another_way_does_not_go_out_again() {
     assert_eq!(old, StatusCode::CONFLICT);
     assert!(!rig.post(tiktok).await.by_hand);
 }
+
+#[tokio::test]
+async fn what_is_on_tiktok_by_another_way_is_told_without_our_own() {
+    let rig = Rig::new().await;
+    let at = format!("/api/clips/{CLIP}/tiktok/others");
+    let others = async || rig.ask(Method::GET, &at, &json!(null)).await;
+    assert_eq!(others().await, (StatusCode::OK, json!([])));
+    rig.fake.behave("tiktok", Mode::ByHand);
+    rig.press(Service::Tiktok, &of(Service::Tiktok)).await;
+    assert!(rig.result(Service::Tiktok).await.link.is_some());
+    // Ours is on the list of TikTok too, and the page knows it.
+    let (status, told) = others().await;
+    assert_eq!(status, StatusCode::OK);
+    let all: Vec<api::Other> = serde_json::from_value(told).unwrap();
+    let links: Vec<_> = all.iter().map(|one| &*one.link).collect();
+    assert_eq!(links, ["https://www.tiktok.com/@ucet/video/by-hand"]);
+    assert_eq!(all[0].at, "2026-12-29T09:12:27".parse().ok());
+
+    rig.fake.behave("tiktok", Mode::Broken);
+    assert_eq!(others().await.0, StatusCode::INTERNAL_SERVER_ERROR);
+    // Nothing is read of a service where the owner has not allowed it.
+    let youtube = format!("/api/clips/{CLIP}/youtube/others");
+    assert_eq!(rig.ask(Method::GET, &youtube, &json!(null)).await.0, StatusCode::NOT_FOUND);
+}

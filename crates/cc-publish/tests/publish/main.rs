@@ -311,6 +311,8 @@ async fn there_are_no_other_calls_than_these() {
         "POST /graph/{node}/video_reels",
         "POST /rupload/facebook/{id}",
         "GET /zernio/accounts/{id}",
+        // The list of videos, only to be read: the owner's decision of 31.12.2026 (#15).
+        "GET /zernio/accounts/{id}/posts",
         // Our own draft at Zernio, and the one call that publishes it.
         "POST /zernio/posts",
         "PATCH /zernio/posts/{id}",
@@ -325,10 +327,30 @@ async fn there_are_no_other_calls_than_these() {
             let _ = rig.services.check(service).await;
             let place = rig.place.lock().unwrap().clone();
             let _ = look(&rig.services, service, &place.unwrap_or_default(), false).await;
+            let _ = rig.services.on_tiktok().await;
             made.extend(rig.fake.calls());
         }
     }
     assert_eq!(made.iter().map(String::as_str).collect::<BTreeSet<_>>(), allowed);
+}
+
+#[tokio::test]
+async fn the_videos_on_tiktok_are_only_read() {
+    let rig = Rig::new().await;
+    assert_eq!(rig.services.on_tiktok().await.unwrap(), []);
+    rig.fake.behave("tiktok", Mode::ByHand);
+    let all = rig.services.on_tiktok().await.unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].text, "Aká je tvoja rýchlosť?");
+    assert_eq!(all[0].link, "https://www.tiktok.com/@ucet/video/by-hand");
+    assert_eq!(all[0].at, "2026-12-29T08:12:27Z".parse().ok());
+    // Not known is not the same as empty.
+    rig.fake.behave("tiktok", Mode::Broken);
+    assert!(rig.services.on_tiktok().await.is_err());
+    std::fs::remove_file(rig.folder.path().join("tiktok.json")).unwrap();
+    assert!(rig.services.on_tiktok().await.is_err());
+    let calls: BTreeSet<_> = rig.fake.calls().into_iter().collect();
+    assert_eq!(calls, BTreeSet::from(["GET /zernio/accounts/{id}/posts".to_owned()]));
 }
 
 #[tokio::test]

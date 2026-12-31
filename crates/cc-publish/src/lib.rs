@@ -92,6 +92,16 @@ pub enum NotConnected {
     File(std::io::Error),
 }
 
+/// A video that is on an account, whoever has put it there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OnAccount {
+    pub text: String,
+    pub at: Option<jiff::Timestamp>,
+    /// Without anything after a `?`.
+    pub link: String,
+    pub picture: Option<String>,
+}
+
 /// What one question about a video that may be out has found.
 enum Look {
     Out(Done),
@@ -577,6 +587,24 @@ impl Services {
             }
         };
         Some(Said::Sure(cleaned(result, &secrets)))
+    }
+
+    /// The last videos on the account of TikTok, the newest first. It only reads, so it does not wait
+    /// for a clip that is on its way.
+    ///
+    /// # Errors
+    /// When they are not known.
+    pub async fn on_tiktok(&self) -> Result<Vec<OnAccount>, Trouble> {
+        let (secrets, service) = (Secrets::default(), Service::Tiktok);
+        let ask = async {
+            self.usable(service)?;
+            let (account, written) = self
+                .accounts
+                .read_at(service)
+                .ok_or_else(|| Trouble::new(Why::Login, "the account is not connected"))?;
+            tiktok::Tiktok::new(self.tools(&secrets), account, written).on_account().await
+        };
+        ask.await.map_err(|trouble: Trouble| trouble.cleaned(&secrets))
     }
 
     async fn token(&self, service: Service, client: &impl Publish) -> Result<String, Trouble> {

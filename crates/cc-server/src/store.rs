@@ -3,6 +3,7 @@ mod notes;
 mod plans;
 mod replies;
 
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::Path;
@@ -553,6 +554,20 @@ impl Store {
 
     /// The oldest first.
     ///
+    /// The addresses of all that this page has put out there.
+    ///
+    /// # Errors
+    /// When the database is broken.
+    pub fn links(&self, service: Service) -> Result<BTreeSet<String>, api::Error> {
+        let read = || -> rusqlite::Result<BTreeSet<String>> {
+            let db = self.db();
+            let mut all =
+                db.prepare("SELECT link FROM posts WHERE service = ? AND link IS NOT NULL")?;
+            all.query_map([service.key()], |row| row.get(0))?.collect()
+        };
+        read().map_err(|e| broken(&e))
+    }
+
     /// # Errors
     /// When the database is broken.
     pub fn audit(&self, clip: &str, service: Service) -> Result<Vec<Audit>, api::Error> {

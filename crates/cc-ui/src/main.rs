@@ -7,6 +7,7 @@ mod connect;
 mod early;
 mod list;
 mod notes;
+mod others;
 mod plan;
 mod server;
 mod statistics;

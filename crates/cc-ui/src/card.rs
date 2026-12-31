@@ -11,6 +11,7 @@ use wasm_bindgen_futures::JsFuture;
 
 use crate::connect::ConnectKey;
 use crate::early::until;
+use crate::others::{Others, Question, Wanted, question};
 use crate::plan::{self, Choose, Choosing};
 use crate::{Told, server, words};
 
@@ -209,31 +210,58 @@ pub fn Card(
             choosing.set(None);
         }
     });
-    let confirm = Callback::new(move |at: DateTime| {
-        let Some(choosing) = choosing.get_untracked() else { return };
+    // Whether the clip is there already by another way.
+    let asked = RwSignal::new(None::<Question>);
+    let is_asked_there = Memo::new(move |_| asked.with(Option::is_some));
+    Effect::new(move |_| {
+        // The question was about this video and text, and the notes that were there.
+        newest_note.track();
+        watched.track();
+        is_pressable.track();
+        asked.set(None);
+    });
+    // Publishes or plans, after the question about the account unless it is answered.
+    let send = move |wanted: Wanted, is_answered: bool| {
         // What the person sees at this moment.
         let seen_note = newest_note.get_untracked();
+        let seen = draft.with_untracked(|draft| draft.now.clone());
+        let fingerprint = watched.get_untracked().unwrap_or_default();
+        let visibility = visibility.get_untracked();
         if !begin() {
             return;
         }
         spawn_local(async move {
             let slug = slug.get_value();
-            answered(match choosing {
-                Choosing::New => {
-                    let plan = api::MakePlan {
-                        seen: draft.with_untracked(|draft| draft.now.clone()),
-                        fingerprint: watched.get_untracked().unwrap_or_default(),
-                        at,
-                        visibility: visibility.get_untracked(),
-                        seen_note,
-                    };
+            if !is_answered && let Some(new) = question(&slug, service, wanted).await {
+                choosing.set(None);
+                asked.set(Some(new));
+                is_busy.set(false);
+                return;
+            }
+            let answer = match wanted {
+                Wanted::Now => server::press(&slug, service, seen, fingerprint, seen_note).await,
+                Wanted::At(at) => {
+                    let plan = api::MakePlan { seen, fingerprint, at, visibility, seen_note };
                     server::plan(&slug, service, &plan).await
                 }
-                Choosing::Move(plan) => {
-                    let shift = api::MovePlan { plan, at, seen_note };
-                    server::move_plan(&slug, service, &shift).await
-                }
-            });
+            };
+            asked.set(None);
+            answered(answer);
+        });
+    };
+    let confirm = Callback::new(move |at: DateTime| {
+        let plan = match choosing.get_untracked() {
+            None => return,
+            Some(Choosing::New) => return send(Wanted::At(at), false),
+            Some(Choosing::Move(plan)) => plan,
+        };
+        // What the person sees at this moment.
+        let shift = api::MovePlan { plan, at, seen_note: newest_note.get_untracked() };
+        if !begin() {
+            return;
+        }
+        spawn_local(async move {
+            answered(server::move_plan(&slug.get_value(), service, &shift).await);
         });
     });
     let cancel_plan = move |_| {
@@ -271,18 +299,7 @@ pub fn Card(
             is_asked.set(false);
         }
     });
-    let publish = move || {
-        // What the person sees at this moment.
-        let seen_note = newest_note.get_untracked();
-        if !begin() {
-            return;
-        }
-        spawn_local(async move {
-            let seen = draft.with_untracked(|draft| draft.now.clone());
-            let watched = watched.get_untracked().unwrap_or_default();
-            answered(server::press(&slug.get_value(), service, seen, watched, seen_note).await);
-        });
-    };
+    let publish = move || send(Wanted::Now, false);
     let press = move |_| {
         if has_open_note.get_untracked() {
             is_asked.set(true);
@@ -305,7 +322,7 @@ pub fn Card(
         });
     };
 
-    let already = move |_| {
+    let already = move || {
         let attempt = attempt.get_untracked();
         if !begin() {
             return;
@@ -496,7 +513,10 @@ pub fn Card(
                             type="button"
                             class="ws-key main"
                             disabled=move || {
-                                !can_press.get() || is_asked.get() || choosing.get().is_some()
+                                !can_press.get()
+                                    || is_asked.get()
+                                    || is_asked_there.get()
+                                    || choosing.get().is_some()
                             }
                             on:click=press
                         >
@@ -506,7 +526,10 @@ pub fn Card(
                             type="button"
                             class="ws-key"
                             disabled=move || {
-                                !can_press.get() || is_asked.get() || choosing.get().is_some()
+                                !can_press.get()
+                                    || is_asked.get()
+                                    || is_asked_there.get()
+                                    || choosing.get().is_some()
                             }
                             on:click=move |_| {
                                 trouble.set(None);
@@ -518,6 +541,17 @@ pub fn Card(
                     </div>
                 </Show>
                 {choose}
+                // Below the key, so that the second click of a nervous finger does not answer it.
+                {move || asked.get().map(|question| view! {
+                    <Others
+                        question
+                        is_off=is_busy
+                        yes=Callback::new(move |()| already())
+                        no=Callback::new(move |wanted| send(wanted, true))
+                        back=Callback::new(move |()| asked.set(None))
+                        more=None
+                    />
+                })}
                 <p class="quiet">"Zverejnili ste ho inak, napríklad ručne v aplikácii?"</p>
                 <div class="keys">
                     // A text that is not saved would be lost.
@@ -525,7 +559,7 @@ pub fn Card(
                         type="button"
                         class="ws-key"
                         disabled=move || is_busy.get() || is_changed.get() || choosing.get().is_some()
-                        on:click=already
+                        on:click=move |_| already()
                     >
                         "Už je tam zverejnené"
                     </button>
