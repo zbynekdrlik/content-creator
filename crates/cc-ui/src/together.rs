@@ -90,6 +90,10 @@ pub fn Together(
     Effect::new(move |_| {
         // The question was about what the person saw.
         let seen = seen.get();
+        if is_busy.get_untracked() {
+            // Our own press changes the page before its answer comes, and that ends the question.
+            return;
+        }
         if asked
             .with(|asked| asked.as_ref().is_some_and(|asked| Some(&asked.seen) != seen.as_ref()))
         {
@@ -202,9 +206,9 @@ pub fn Together(
                 Ok(clip) => told.put(clip),
                 Err(words) => {
                     let _ = troubles.try_set(vec![format!("{}: {words}", service.name())]);
-                    told.load().await;
                 }
             }
+            told.load().await;
             let _ = is_busy.try_set(false);
         });
     });

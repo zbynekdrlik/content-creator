@@ -149,12 +149,11 @@ pub fn Card(
         asked.set(None);
         match answer {
             Ok(clip) => told.put(clip),
-            Err(words) => {
-                trouble.set(Some(words));
-                // The server knows something that the page does not, such as another video.
-                spawn_local(told.load());
-            }
+            Err(words) => trouble.set(Some(words)),
         }
+        // The server may know more by now: another video, or what came of the press while its answer
+        // was on the way.
+        spawn_local(told.load());
         is_busy.set(false);
     };
     // Whoever begins to watch the new video knows what this was about.
@@ -226,6 +225,10 @@ pub fn Card(
     Effect::new(move |_| {
         // The question was about what the person saw.
         let seen = seen.get();
+        if is_busy.get_untracked() {
+            // Our own press changes the page before its answer comes, and that ends the question.
+            return;
+        }
         if asked
             .with(|asked| asked.as_ref().is_some_and(|asked| Some(&asked.seen) != seen.as_ref()))
         {
