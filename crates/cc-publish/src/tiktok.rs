@@ -18,11 +18,16 @@ use crate::accounts::Zernio;
 use crate::http::{Answer, SHORT, send, send_out};
 use crate::proof::{Before, Failure, NotOut, Trouble, Why};
 use crate::share::share;
-use crate::{Done, Keep, Look, Note, Publish, Tools, Video, kept, permissions};
+use crate::{Done, Keep, Look, Note, OnAccount, Publish, Tools, Video, kept, permissions};
 
 /// How often it is asked for the address of a video that is out. "TikTok exposes the video id some
 /// minutes after publishing."
 const LOOKS_FOR_LINK: usize = 12;
+
+/// So many videos of the account are asked for.
+const OTHERS: &str = "20";
+/// A person waits for them.
+const PATIENCE: Duration = Duration::from_secs(20);
 
 pub struct Tiktok<'a> {
     tools: Tools<'a>,
@@ -53,6 +58,38 @@ impl<'a> Tiktok<'a> {
     async fn ask(&self, key: &str, request: RequestBuilder) -> Result<Answer, Trouble> {
         let answer = send(request.bearer_auth(key), SHORT).await?;
         if answer.is_good() { Ok(answer) } else { Err(trouble(&answer)) }
+    }
+
+    /// The last videos of the account, the newest first. This only reads.
+    pub async fn on_account(&self) -> Result<Vec<OnAccount>, Trouble> {
+        let at = self.at(&format!("accounts/{}/posts", self.account.account_id));
+        let request = self.tools.http.get(at).query(&[("limit", OTHERS)]);
+        let answer = send(request.bearer_auth(&self.account.api_key), PATIENCE).await?;
+        if !answer.is_good() {
+            return Err(trouble(&answer));
+        }
+        let told = answer.json();
+        let Some(all) = told["data"].as_array() else {
+            return Err(Trouble::new(Why::Refused, answer.told()));
+        };
+        let web = |value: &Value| {
+            value.as_str().filter(|at| at.starts_with("https://")).map(ToOwned::to_owned)
+        };
+        let one = |post: &Value| {
+            // What stands after it says only who has asked.
+            let link = web(&post["permalink"])?.split('?').next()?.to_owned();
+            Some(OnAccount {
+                text: post["message"].as_str().unwrap_or_default().trim().into(),
+                at: post["createdTime"].as_str().and_then(|at| at.parse().ok()),
+                link,
+                picture: web(&post["picture"]),
+            })
+        };
+        // One that cannot be read must not look like one that is not there.
+        all.iter()
+            .map(one)
+            .collect::<Option<_>>()
+            .ok_or_else(|| Trouble::new(Why::Refused, answer.told()))
     }
 
     async fn post(&self, key: &str, id: &str) -> Result<Answer, Trouble> {

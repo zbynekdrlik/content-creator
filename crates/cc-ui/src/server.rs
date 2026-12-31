@@ -139,6 +139,11 @@ pub async fn take_back(slug: &str, service: Service, attempt: i64) -> Answer<api
     give(Request::post(&at), &api::TakeBack { attempt }).await
 }
 
+/// What is on the account and did not go out through this page.
+pub async fn others(slug: &str, service: Service) -> Answer<Vec<api::Other>> {
+    read(Request::get(&format!("{}/others", post(slug, service))).send().await).await
+}
+
 /// The clip is out by another way.
 pub async fn already(slug: &str, service: Service, attempt: i64) -> Answer<api::Clip> {
     let at = format!("{}/already", post(slug, service));

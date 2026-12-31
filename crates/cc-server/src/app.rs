@@ -37,6 +37,9 @@ use crate::uploads::PART;
 use crate::{Audit, Clips, Clock, Door, Store, Uploads};
 use statistics::Board;
 
+/// So many videos of an account a person looks through.
+const OTHERS: usize = 5;
+
 /// Something is said on a quiet connection, or Cloudflare ends it after 100 seconds.
 const QUIET: Duration = Duration::from_secs(30);
 /// So long a person waits for a service to say whether the video is there. The question goes on.
@@ -318,6 +321,7 @@ impl App {
             .route("/api/clips/{slug}/{service}/plan/move", post(plans::shift))
             .route("/api/clips/{slug}/{service}/plan/cancel", post(plans::cancel))
             .route("/api/clips/{slug}/{service}/looked", post(looked))
+            .route("/api/clips/{slug}/{service}/others", get(others))
             .route("/api/clips/{slug}/{service}/already", post(already))
             .route("/api/clips/{slug}/{service}/take-back", post(take_back))
             .route("/api/changes", get(changes))
@@ -903,6 +907,32 @@ async fn discard(
     tracing::info!(who, clip = slug, "thrown away");
     app.tell(&slug);
     Ok(Json(()))
+}
+
+/// What is on the account and did not go out through this page, so that a person can say whether the
+/// clip is there already. Nothing of it is stored.
+async fn others(
+    State(app): State<App>,
+    Path((slug, service)): Path<(String, String)>,
+) -> Answer<Vec<api::Other>> {
+    let (_, service, _) = app.find(&slug, &service)?;
+    if !service.is_asked_for_others() {
+        return Err(api::Error::NotFound.into());
+    }
+    let all = app.0.services.on_tiktok().await.map_err(|trouble| {
+        tracing::warn!(?trouble, "the videos of the account are not known");
+        api::Error::Server
+    })?;
+    let ours = app.0.store.links(service)?;
+    let local = |at| app.0.zone.to_datetime(at);
+    let others = all.into_iter().filter(|video| !ours.contains(&video.link)).take(OTHERS);
+    let others = others.map(|video| api::Other {
+        text: video.text,
+        at: video.at.map(local),
+        link: video.link,
+        picture: video.picture,
+    });
+    Ok(Json(others.collect()))
 }
 
 async fn already(

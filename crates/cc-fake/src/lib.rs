@@ -91,6 +91,9 @@ pub enum Mode {
     NotAll,
     /// There is nothing yet.
     Empty,
+
+    /// Somebody has put out a video on TikTok by hand. Without this its list is empty. Not in `ALL`.
+    ByHand,
 }
 
 impl Mode {
@@ -151,6 +154,7 @@ impl Mode {
             "young" => Self::Young,
             "not-all" => Self::NotAll,
             "empty" => Self::Empty,
+            "by-hand" => Self::ByHand,
             _ => return None,
         })
     }
@@ -174,6 +178,8 @@ struct Upload {
     /// Who may see it on YouTube.
     privacy: String,
     is_out: bool,
+    /// Where it is out.
+    on: &'static str,
     looks: usize,
     presses: usize,
 }
@@ -378,6 +384,7 @@ impl Fake {
         let mut inner = self.inner();
         let Some(upload) = inner.uploads.get_mut(id) else { return };
         upload.is_out = true;
+        upload.on = service;
         let (title, text) = (upload.title.clone(), upload.text.clone());
         let bytes = upload.bytes.clone();
         inner.published.push(Published { service, title, text, bytes });
@@ -421,6 +428,7 @@ impl Fake {
             .route("/graph/{node}/video_reels", post(facebook_begin_or_end))
             .route("/rupload/facebook/{id}", post(facebook_bytes))
             .route("/zernio/accounts/{id}", get(zernio_account))
+            .route("/zernio/accounts/{id}/posts", get(zernio_videos))
             .route("/zernio/posts", post(zernio_begin))
             .route("/zernio/posts/{id}", get(zernio_look).patch(zernio_publish))
             .fallback(unknown)
@@ -1254,6 +1262,35 @@ async fn zernio_account(
     Json(json!({ "id": account, "platform": "tiktok", "status": "connected",
         "needsReconnection": mode == Mode::LoggedOut, "permissions": permissions }))
     .into_response()
+}
+
+/// The videos on the account, as TikTok gives them: with more behind the address.
+async fn zernio_videos(
+    State(fake): State<Fake>,
+    Path(account): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let mode = fake.mode("tiktok").await;
+    if !has_key(&headers) || account != ACCOUNT {
+        return zernio_error(StatusCode::UNAUTHORIZED, "invalid_credentials");
+    }
+    if mode == Mode::Broken {
+        return zernio_error(StatusCode::BAD_GATEWAY, "provider_unavailable");
+    }
+    let one = |id: &str, text: &str| {
+        json!({ "id": id, "message": text, "createdTime": "2026-12-29T08:12:27.000Z",
+            "picture": "https://pictures.invalid/1.png", "platform": "tiktok",
+            "permalink": format!("https://www.tiktok.com/@ucet/video/{id}?utm_source=1") })
+    };
+    let mut all = Vec::new();
+    if mode == Mode::ByHand {
+        all.push(one("by-hand", "Aká je tvoja rýchlosť?"));
+        let inner = fake.inner();
+        let ours = inner.uploads.iter().enumerate().filter(|(_, upload)| upload.on == "tiktok");
+        all.extend(ours.map(|(id, upload)| one(&id.to_string(), &upload.text)));
+    }
+    Json(json!({ "data": all, "pagination": { "nextCursor": null, "hasMore": false } }))
+        .into_response()
 }
 
 fn zernio_post(id: usize, status: &str, one: &Value) -> Value {

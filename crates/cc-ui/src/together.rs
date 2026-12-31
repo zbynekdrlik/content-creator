@@ -11,6 +11,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::card::Unsaved;
+use crate::others::{Others, Question, Wanted, question};
 use crate::plan::{Choose, Choosing};
 use crate::{Told, server, words};
 
@@ -59,14 +60,25 @@ pub fn Together(
         newest_note.track();
         is_asked.set(false);
     });
-    let can_go = Memo::new(move |_| {
+    let is_right = Memo::new(move |_| {
         chosen.with(|all| !all.is_empty())
-            && !is_busy.get()
             && !is_unsaved.get()
             && !is_new.get()
             && watched.with(Option::is_some)
     });
-    let go = move |at: Option<DateTime>| {
+    let can_go = Memo::new(move |_| is_right.get() && !is_busy.get());
+    // Whether the clip is there already by another way.
+    let asked = RwSignal::new(None::<Question>);
+    Effect::new(move |_| {
+        // The question was about these services and this video, and the notes that were there.
+        chosen.track();
+        newest_note.track();
+        watched.track();
+        is_right.track();
+        asked.set(None);
+    });
+    let is_asked_there = Memo::new(move |_| asked.with(Option::is_some));
+    let go = move |wanted: Wanted, is_answered: bool| {
         if !can_go.get_untracked() {
             return;
         }
@@ -81,16 +93,27 @@ pub fn Together(
         troubles.set(Vec::new());
         spawn_local(async move {
             let slug = slug.get_value();
+            for service in chosen_now.iter().filter(|_| !is_answered) {
+                if let Some(new) = question(&slug, *service, wanted).await {
+                    let _ = is_planning.try_set(false);
+                    let _ = asked.try_set(Some(new));
+                    let _ = is_busy.try_set(false);
+                    return;
+                }
+            }
+            let _ = asked.try_set(None);
             for post in posts.into_iter().filter(|post| chosen_now.contains(&post.service)) {
                 let service = post.service;
                 let (seen, fingerprint) = (post.text, fingerprint.clone());
-                let answer = match at {
-                    Some(at) => {
+                let answer = match wanted {
+                    Wanted::At(at) => {
                         let visibility = post.visibility;
                         let plan = api::MakePlan { seen, fingerprint, at, visibility, seen_note };
                         server::plan(&slug, service, &plan).await
                     }
-                    None => server::press(&slug, service, seen, fingerprint, seen_note).await,
+                    Wanted::Now => {
+                        server::press(&slug, service, seen, fingerprint, seen_note).await
+                    }
                 };
                 match answer {
                     Ok(clip) => told.put(clip),
@@ -111,10 +134,38 @@ pub fn Together(
         if has_open_note.get_untracked() {
             is_asked.set(true);
         } else {
-            go(None);
+            go(Wanted::Now, false);
         }
     };
-    let confirm = Callback::new(move |at: DateTime| go(Some(at)));
+    let confirm = Callback::new(move |at: DateTime| go(Wanted::At(at), false));
+    let already = Callback::new(move |()| {
+        let find = |clip: &api::Clip| {
+            let mut posts = clip.posts.iter();
+            let post = posts.find(|post| {
+                post.service.is_asked_for_others()
+                    && chosen.with_untracked(|c| c.contains(&post.service))
+            });
+            post.map(|post| (post.service, post.attempt))
+        };
+        let post = clip.with_untracked(|clip| clip.as_ref().and_then(find));
+        let Some((service, attempt)) = post.filter(|_| !is_busy.get_untracked()) else { return };
+        is_busy.set(true);
+        spawn_local(async move {
+            // Then it is not free any more, and so not chosen.
+            match server::already(&slug.get_value(), service, attempt).await {
+                Ok(clip) => told.put(clip),
+                Err(words) => {
+                    let _ = troubles.try_set(vec![format!("{}: {words}", service.name())]);
+                    told.load().await;
+                }
+            }
+            let _ = is_busy.try_set(false);
+        });
+    });
+    let more = move || {
+        let is_more = chosen.with(|all| all.len() > 1);
+        is_more.then_some("Ak už tam je, ostatné vybrané siete potom zverejnite novým stlačením.")
+    };
     let back = Callback::new(move |()| is_planning.set(false));
     let ticks = move || {
         let posts = clip.with(|clip| clip.as_ref().map(|c| c.posts.clone()).unwrap_or_default());
@@ -165,7 +216,7 @@ pub fn Together(
                             <button
                                 type="button"
                                 class="ws-key main"
-                                disabled=move || !can_go.get() || is_asked.get()
+                                disabled=move || !can_go.get() || is_asked.get() || is_asked_there.get()
                                 on:click=press
                             >
                                 "Zverejniť vybrané"
@@ -173,7 +224,7 @@ pub fn Together(
                             <button
                                 type="button"
                                 class="ws-key"
-                                disabled=move || !can_go.get() || is_asked.get()
+                                disabled=move || !can_go.get() || is_asked.get() || is_asked_there.get()
                                 on:click=move |_| is_planning.set(true)
                             >
                                 "Naplánovať vybrané"
@@ -192,7 +243,17 @@ pub fn Together(
                         back
                     />
                 </Show>
-                // Below the key, so that the second click of a nervous finger does not say yes.
+                // Below the key, so that the second click of a nervous finger does not answer it.
+                {move || asked.get().map(|question| view! {
+                    <Others
+                        question
+                        is_off=is_busy
+                        yes=already
+                        no=Callback::new(move |wanted| go(wanted, true))
+                        back=Callback::new(move |()| asked.set(None))
+                        more=more()
+                    />
+                })}
                 <Show when=move || is_asked.get()>
                     <p role="alert">"K videu je otvorená pripomienka. Naozaj zverejniť túto verziu?"</p>
                     <div class="keys">
@@ -204,7 +265,7 @@ pub fn Together(
                             class="ws-key main"
                             on:click=move |_| {
                                 is_asked.set(false);
-                                go(None);
+                                go(Wanted::Now, false);
                             }
                         >
                             "Áno, zverejniť"

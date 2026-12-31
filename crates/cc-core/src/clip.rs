@@ -53,6 +53,13 @@ impl Service {
         matches!(self, Self::Facebook | Self::Facebook2)
     }
 
+    /// Whether a person is asked before a press if the clip is there already by another way. Our
+    /// program may read the list of videos only there, and people also publish there by hand.
+    #[must_use]
+    pub const fn is_asked_for_others(self) -> bool {
+        matches!(self, Self::Tiktok)
+    }
+
     /// Only YouTube has a title beside the text.
     #[must_use]
     pub const fn has_title(self) -> bool {

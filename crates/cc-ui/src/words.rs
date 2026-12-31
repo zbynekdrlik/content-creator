@@ -65,6 +65,12 @@ pub fn moment(at: DateTime, this_year: i16) -> String {
     format!("{before}\u{a0}{}", day_and_time(at, this_year))
 }
 
+/// Above the videos that did not go out through this page. Only TikTok is asked for them.
+pub const IS_IT_THERE: &str =
+    "Nie je tam už? Tieto videá sú na TikToku a nezverejnila ich táto stránka:";
+
+pub const OTHERS_UNKNOWN: &str = "Zoznam videí na TikToku sa nepodarilo načítať. Pozrite sa do aplikácie TikTok, či tam tento klip už nie je.";
+
 /// As the browser's own field for a time wants it.
 pub fn time_of(at: DateTime) -> String {
     format!("{:02}:{:02}", at.hour(), at.minute())
