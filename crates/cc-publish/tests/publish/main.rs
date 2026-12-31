@@ -354,6 +354,15 @@ async fn the_videos_on_tiktok_are_only_read() {
 }
 
 #[tokio::test]
+async fn a_login_that_may_do_too_much_does_not_read_the_videos_either() {
+    let rig = Rig::new().await;
+    rig.fake.behave("tiktok", Mode::TooMuch);
+    let trouble = rig.services.on_tiktok().await.unwrap_err();
+    assert_eq!(trouble.why, Why::TooMuch);
+    assert!(!rig.fake.calls().iter().any(|call| call == "GET /zernio/accounts/{id}/posts"));
+}
+
+#[tokio::test]
 async fn no_secret_comes_out_with_an_answer() {
     for service in Service::ALL {
         for mode in Mode::ALL {

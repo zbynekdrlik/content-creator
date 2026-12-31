@@ -174,7 +174,8 @@ impl Rig {
         self.ask(
             Method::POST,
             &path,
-            &serde_json::json!({ "seen": text, "fingerprint": FINGERPRINT, "seen_note": 0 }),
+            &serde_json::json!({ "seen": text, "fingerprint": FINGERPRINT, "seen_note": 0,
+                "knows_others": true }),
         )
         .await
     }

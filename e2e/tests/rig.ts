@@ -32,6 +32,9 @@ export const removeLogins = () => {
   for (const name of ['youtube', 'youtube-read', 'youtube-comments']) rmSync(toConnectAt(`${name}.json`), { force: true });
 };
 
+/** A day that is always ahead, as the field for a day wants it. */
+export const tomorrow = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Bratislava' }).format(Date.now() + 86_400_000);
+
 export const SERVICES = ['instagram', 'facebook', 'facebook2', 'youtube', 'tiktok'] as const;
 /** What else the fake plays. */
 const OTHERS = ['google', 'youtube-read', 'youtube-comments'] as const;

@@ -1,7 +1,7 @@
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { type Page } from '@playwright/test';
-import { expect, fits, test } from './rig';
+import { expect, fits, test, tomorrow } from './rig';
 
 const video = () => join(process.env.E2E_FOLDER!, 'test.mp4');
 const region = (page: Page, name: string) => page.getByRole('region', { name, exact: true });
@@ -54,11 +54,11 @@ test('a video of our own gets one text and goes where a person chooses', async (
   await together.getByLabel('YouTube Shorts').check();
   await together.getByLabel('Facebook – druhá stránka').check();
   await together.getByRole('button', { name: 'Naplánovať vybrané' }).click();
-  await together.getByLabel('Deň').fill('2027-01-20');
+  await together.getByLabel('Deň').fill(tomorrow());
   await together.getByLabel('Čas na Slovensku').fill('19:00');
   await together.getByRole('button', { name: 'Potvrdiť plán' }).click();
   for (const service of ['youtube', 'facebook2'] as const) {
-    await expect(clip.card(service).getByText(/^Vyjde\sv\sstredu\s20\.\s1\./)).toBeVisible();
+    await expect(clip.card(service).getByText(/^Vyjde\svo?\s/)).toBeVisible();
     expect(await clip.published(service)).toHaveLength(0);
   }
   await expect(clip.card('facebook').getByRole('button', { name: 'Zverejniť' })).toBeEnabled();
