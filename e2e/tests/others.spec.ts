@@ -194,3 +194,38 @@ test('more at once: the ones that are not there go after the answer, also as a p
     expect(await clip.published(service)).toHaveLength(1);
   }
 });
+
+test('a press whose answer comes late does not say that nothing was sent', async ({ page, clip }) => {
+  await byHand(page, clip);
+  let letGo = () => {};
+  const wait = new Promise<void>((done) => (letGo = done));
+  await page.route('**/tiktok/publish', async (route) => {
+    const response = await route.fetch();
+    await wait;
+    await route.fulfill({ response });
+  });
+  const card = clip.card('tiktok');
+  await card.getByRole('button', { name: 'Zverejniť' }).click();
+  await card.getByRole('button', { name: 'Nie je tam, zverejniť' }).click();
+  // The page learns it from the server before the answer to its own press.
+  await expect(card.getByText('Zverejnené', { exact: true })).toBeVisible({ timeout: 15_000 });
+  await expect(card.getByText(/^Medzitým sa niečo zmenilo/)).toHaveCount(0);
+  letGo();
+  await expect(card.getByRole('link', { name: 'Otvoriť na TikToku' })).toHaveCount(1);
+  await expect(card.getByText(/^Medzitým sa niečo zmenilo/)).toHaveCount(0);
+  expect(await clip.published('tiktok')).toHaveLength(1);
+});
+
+test('the time of a plan stays as it was confirmed while the list is read', async ({ page, clip }) => {
+  await clip.open();
+  const letGo = await hold(page);
+  const card = clip.card('tiktok');
+  await card.getByRole('button', { name: 'Naplánovať' }).click();
+  await card.getByLabel('Deň').fill(tomorrow());
+  await card.getByLabel('Čas na Slovensku').fill('19:00');
+  await card.getByRole('button', { name: 'Potvrdiť plán' }).click();
+  await expect(card.getByLabel('Čas na Slovensku')).toBeDisabled();
+  await expect(card.getByLabel('Deň')).toBeDisabled();
+  letGo();
+  await expect(card.getByText(/^Vyjde\svo?\s.*19:00$/)).toBeVisible();
+});
