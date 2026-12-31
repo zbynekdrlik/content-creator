@@ -67,7 +67,15 @@ pub fn moment(at: DateTime, this_year: i16) -> String {
 
 /// Above the videos that did not go out through this page. Only TikTok is asked for them.
 pub const IS_IT_THERE: &str =
-    "Nie je tam už? Tieto videá sú na TikToku a nezverejnila ich táto stránka:";
+    "Nie je tam už? Toto sú posledné videá na TikToku mimo tejto stránky:";
+
+pub const NOT_ALL: &str = "Ukazujeme najviac 10 videí, staršie tu nie sú. Môže tu byť aj video, ktoré ste odtiaľto zverejnili pred chvíľou.";
+
+pub const LOOKING: &str = "Pozerám, čo už je na TikToku…";
+
+/// Something is not as it was at the press.
+pub const CHANGED: &str =
+    "Medzitým sa niečo zmenilo, preto sa nič neodoslalo. Pozrite si to a stlačte znova.";
 
 pub const OTHERS_UNKNOWN: &str = "Zoznam videí na TikToku sa nepodarilo načítať. Pozrite sa do aplikácie TikTok, či tam tento klip už nie je.";
 

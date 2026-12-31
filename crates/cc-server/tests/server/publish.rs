@@ -612,3 +612,44 @@ async fn what_is_on_tiktok_by_another_way_is_told_without_our_own() {
     let youtube = format!("/api/clips/{CLIP}/youtube/others");
     assert_eq!(rig.ask(Method::GET, &youtube, &json!(null)).await.0, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn one_without_an_address_hides_no_other() {
+    let rig = Rig::new().await;
+    rig.fake.behave("tiktok", Mode::ManyByHand);
+    let at = format!("/api/clips/{CLIP}/tiktok/others");
+    let (status, told) = rig.ask(Method::GET, &at, &json!(null)).await;
+    assert_eq!(status, StatusCode::OK);
+    let all: Vec<api::Other> = serde_json::from_value(told).unwrap();
+    // Not the whole account, but more than a few.
+    assert_eq!(all.len(), 10);
+    assert_eq!((&*all[0].text, &*all[0].link), ("Staršie", ""));
+    assert_eq!(all[1].link, "https://www.tiktok.com/@ucet/video/older-1");
+}
+
+/// Such as a page that was opened before there was a question.
+#[tokio::test]
+async fn nothing_goes_to_tiktok_unless_the_person_was_asked() {
+    let rig = Rig::new().await;
+    let at = |what: &str| format!("/api/clips/{CLIP}/tiktok/{what}");
+    let mut press = json!({ "seen": of(Service::Tiktok), "fingerprint": FINGERPRINT,
+        "seen_note": 0 });
+    let mut plan = press.clone();
+    plan["at"] = json!("2027-01-16T19:00:00");
+    plan["visibility"] = json!("public");
+    for silence in [json!(null), json!(false)] {
+        if silence == json!(false) {
+            press["knows_others"] = silence.clone();
+            plan["knows_others"] = silence;
+        }
+        assert_ne!(rig.ask(Method::POST, &at("publish"), &press).await.0, StatusCode::OK);
+        assert_ne!(rig.ask(Method::POST, &at("plan"), &plan).await.0, StatusCode::OK);
+    }
+    assert_eq!(rig.post(Service::Tiktok).await.state, State::Draft);
+    assert!(rig.fake.published().is_empty());
+    plan["knows_others"] = json!(true);
+    assert_eq!(rig.ask(Method::POST, &at("plan"), &plan).await.0, StatusCode::OK);
+    // Of the others nobody is asked.
+    let path = format!("/api/clips/{CLIP}/instagram/publish");
+    assert_eq!(rig.ask(Method::POST, &path, &press).await.0, StatusCode::OK);
+}

@@ -11,7 +11,7 @@ use wasm_bindgen_futures::JsFuture;
 
 use crate::connect::ConnectKey;
 use crate::early::until;
-use crate::others::{Others, Question, Wanted, question};
+use crate::others::{Others, Question, Seen, Wanted, question};
 use crate::plan::{self, Choose, Choosing};
 use crate::{Told, server, words};
 
@@ -143,15 +143,17 @@ pub fn Card(
     // From the press of any button until the server has answered.
     let is_busy = RwSignal::new(false);
     let trouble = RwSignal::new(None::<String>);
+    // Whether the clip is there already by another way.
+    let asked = RwSignal::new(None::<Question>);
     let answered = move |answer: Result<api::Clip, String>| {
+        asked.set(None);
         match answer {
             Ok(clip) => told.put(clip),
-            Err(words) => {
-                trouble.set(Some(words));
-                // The server knows something that the page does not, such as another video.
-                spawn_local(told.load());
-            }
+            Err(words) => trouble.set(Some(words)),
         }
+        // The server may know more by now: another video, or what came of the press while its answer
+        // was on the way.
+        spawn_local(told.load());
         is_busy.set(false);
     };
     // Whoever begins to watch the new video knows what this was about.
@@ -210,49 +212,83 @@ pub fn Card(
             choosing.set(None);
         }
     });
-    // Whether the clip is there already by another way.
-    let asked = RwSignal::new(None::<Question>);
     let is_asked_there = Memo::new(move |_| asked.with(Option::is_some));
-    Effect::new(move |_| {
-        // The question was about this video and text, and the notes that were there.
-        newest_note.track();
-        watched.track();
-        is_pressable.track();
-        asked.set(None);
+    let is_looking = RwSignal::new(false);
+    // What would go out. Nothing when nothing can.
+    let seen = Memo::new(move |_| {
+        is_pressable.get().then(|| Seen {
+            posts: vec![(service, draft.with(|draft| draft.now.clone()), visibility.get())],
+            fingerprint: watched.get().unwrap_or_default(),
+            note: newest_note.get(),
+        })
     });
-    // Publishes or plans, after the question about the account unless it is answered.
-    let send = move |wanted: Wanted, is_answered: bool| {
-        // What the person sees at this moment.
-        let seen_note = newest_note.get_untracked();
-        let seen = draft.with_untracked(|draft| draft.now.clone());
-        let fingerprint = watched.get_untracked().unwrap_or_default();
-        let visibility = visibility.get_untracked();
-        if !begin() {
+    Effect::new(move |_| {
+        // The question was about what the person saw.
+        let seen = seen.get();
+        if is_busy.get_untracked() {
+            // Our own press changes the page before its answer comes, and that ends the question.
             return;
         }
-        spawn_local(async move {
-            let slug = slug.get_value();
-            if !is_answered && let Some(new) = question(&slug, service, wanted).await {
-                choosing.set(None);
-                asked.set(Some(new));
-                is_busy.set(false);
-                return;
-            }
-            let answer = match wanted {
-                Wanted::Now => server::press(&slug, service, seen, fingerprint, seen_note).await,
-                Wanted::At(at) => {
-                    let plan = api::MakePlan { seen, fingerprint, at, visibility, seen_note };
-                    server::plan(&slug, service, &plan).await
-                }
-            };
+        if asked
+            .with(|asked| asked.as_ref().is_some_and(|asked| Some(&asked.seen) != seen.as_ref()))
+        {
             asked.set(None);
-            answered(answer);
+            trouble.set(Some(words::CHANGED.into()));
+        }
+    });
+    let give = move |wanted: Wanted, sent: Seen| async move {
+        let Seen { mut posts, fingerprint, note: seen_note } = sent;
+        let Some((_, text, visibility)) = posts.pop() else { return is_busy.set(false) };
+        let slug = slug.get_value();
+        answered(match wanted {
+            Wanted::Now => server::press(&slug, service, text, fingerprint, seen_note, true).await,
+            Wanted::At(at) => {
+                let plan = api::MakePlan {
+                    seen: text,
+                    fingerprint,
+                    at,
+                    visibility,
+                    seen_note,
+                    knows_others: true,
+                };
+                server::plan(&slug, service, &plan).await
+            }
         });
     };
+    // Publishes or plans, after the question about the account.
+    let send = move |wanted: Wanted| {
+        let Some(sent) = seen.get_untracked().filter(|_| begin()) else { return };
+        spawn_local(async move {
+            is_looking.set(service.is_asked_for_others());
+            let new = question(&slug.get_value(), service, wanted, &sent).await;
+            // The page may be at another clip by now.
+            let Some(now) = seen.try_get_untracked() else { return };
+            is_looking.set(false);
+            let is_given_up =
+                wanted != Wanted::Now && choosing.get_untracked() != Some(Choosing::New);
+            if now.as_ref() != Some(&sent) {
+                trouble.set(Some(words::CHANGED.into()));
+                is_busy.set(false);
+            } else if is_given_up {
+                is_busy.set(false);
+            } else if new.is_some() {
+                choosing.set(None);
+                asked.set(new);
+                is_busy.set(false);
+            } else {
+                give(wanted, sent).await;
+            }
+        });
+    };
+    let sure = Callback::new(move |question: Question| {
+        if begin() {
+            spawn_local(give(question.wanted, question.seen));
+        }
+    });
     let confirm = Callback::new(move |at: DateTime| {
         let plan = match choosing.get_untracked() {
             None => return,
-            Some(Choosing::New) => return send(Wanted::At(at), false),
+            Some(Choosing::New) => return send(Wanted::At(at)),
             Some(Choosing::Move(plan)) => plan,
         };
         // What the person sees at this moment.
@@ -299,7 +335,7 @@ pub fn Card(
             is_asked.set(false);
         }
     });
-    let publish = move || send(Wanted::Now, false);
+    let publish = move || send(Wanted::Now);
     let press = move |_| {
         if has_open_note.get_untracked() {
             is_asked.set(true);
@@ -541,13 +577,16 @@ pub fn Card(
                     </div>
                 </Show>
                 {choose}
+                <Show when=move || is_looking.get()>
+                    <p role="status">{words::LOOKING}</p>
+                </Show>
                 // Below the key, so that the second click of a nervous finger does not answer it.
                 {move || asked.get().map(|question| view! {
                     <Others
                         question
                         is_off=is_busy
                         yes=Callback::new(move |()| already())
-                        no=Callback::new(move |wanted| send(wanted, true))
+                        no=sure
                         back=Callback::new(move |()| asked.set(None))
                         more=None
                     />

@@ -104,6 +104,7 @@ pub fn Choose(
                 <input
                     id=day_id
                     type="date"
+                    disabled=is_off
                     min=least
                     prop:value=move || day.get()
                     on:input:target=move |event| day.set(event.target().value())
@@ -111,6 +112,7 @@ pub fn Choose(
                 <input
                     id=time_id
                     type="time"
+                    disabled=is_off
                     prop:value=move || time.get()
                     on:input:target=move |event| time.set(event.target().value())
                 />

@@ -38,7 +38,10 @@ use crate::{Audit, Clips, Clock, Door, Store, Uploads};
 use statistics::Board;
 
 /// So many videos of an account a person looks through.
-const OTHERS: usize = 5;
+const OTHERS: usize = 10;
+
+const NOT_ASKED: &str =
+    "Nič sa nezverejnilo. Načítajte stránku znova: opýta sa vás, či klip na TikToku už nie je.";
 
 /// Something is said on a quiet connection, or Cloudflare ends it after 100 seconds.
 const QUIET: Duration = Duration::from_secs(30);
@@ -507,7 +510,16 @@ impl App {
     }
 
     /// Whether the account and the rules of the service let this text out.
-    fn can_go_out(&self, service: Service, text: &Text) -> Result<(), api::Error> {
+    fn can_go_out(
+        &self,
+        service: Service,
+        text: &Text,
+        knows_others: bool,
+    ) -> Result<(), api::Error> {
+        if service.is_asked_for_others() && !knows_others {
+            // In words, so that also a page from before the question can show them.
+            return Err(api::Error::Text(NOT_ASKED.into()));
+        }
         match self.0.services.connection(service) {
             Connection::Ready => {}
             Connection::Refused(words) => return Err(api::Error::Text(words)),
@@ -736,10 +748,10 @@ async fn press(
     State(app): State<App>,
     Extension(Who(who)): Extension<Who>,
     Path((slug, service)): Path<(String, String)>,
-    Json(api::Press { seen, fingerprint, seen_note }): Json<api::Press>,
+    Json(api::Press { seen, fingerprint, seen_note, knows_others }): Json<api::Press>,
 ) -> Answer<api::Clip> {
     let (found, service, proposal) = app.find(&slug, &service)?;
-    app.can_go_out(service, &seen)?;
+    app.can_go_out(service, &seen, knows_others)?;
     // From here to the end of the upload it is this open file, whatever lies in its place later.
     let (video, found) = app.watched(found, &fingerprint).await?;
     let row = app.0.store.press(

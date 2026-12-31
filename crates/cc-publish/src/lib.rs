@@ -97,7 +97,7 @@ pub enum NotConnected {
 pub struct OnAccount {
     pub text: String,
     pub at: Option<jiff::Timestamp>,
-    /// Without anything after a `?`.
+    /// Without anything after a `?`. Empty when it was not given.
     pub link: String,
     pub picture: Option<String>,
 }
@@ -285,6 +285,9 @@ fn client() -> Result<reqwest::Client, reqwest::Error> {
         .redirect(reqwest::redirect::Policy::none())
         .build()
 }
+
+/// For what is asked while a person waits.
+const A_PERSON_WAITS: Duration = Duration::from_secs(20);
 
 /// The services with the accounts that are connected.
 pub struct Services {
@@ -602,9 +605,15 @@ impl Services {
                 .accounts
                 .read_at(service)
                 .ok_or_else(|| Trouble::new(Why::Login, "the account is not connected"))?;
-            tiktok::Tiktok::new(self.tools(&secrets), account, written).on_account().await
+            let client = tiktok::Tiktok::new(self.tools(&secrets), account, written);
+            let token = self.token(service, &client).await?;
+            client.on_account(&token).await
         };
-        ask.await.map_err(|trouble: Trouble| trouble.cleaned(&secrets))
+        let late = |_| Err(Trouble::new(Why::Unreachable, "no list of videos in time"));
+        tokio::time::timeout(A_PERSON_WAITS, ask)
+            .await
+            .unwrap_or_else(late)
+            .map_err(|trouble: Trouble| trouble.cleaned(&secrets))
     }
 
     async fn token(&self, service: Service, client: &impl Publish) -> Result<String, Trouble> {

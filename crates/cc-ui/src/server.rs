@@ -72,9 +72,10 @@ pub async fn press(
     seen: Text,
     fingerprint: String,
     seen_note: i64,
+    knows_others: bool,
 ) -> Answer<api::Clip> {
     let at = format!("{}/publish", post(slug, service));
-    give(Request::post(&at), &api::Press { seen, fingerprint, seen_note }).await
+    give(Request::post(&at), &api::Press { seen, fingerprint, seen_note, knows_others }).await
 }
 
 /// As [`press`], at a time on the wall.
@@ -141,7 +142,12 @@ pub async fn take_back(slug: &str, service: Service, attempt: i64) -> Answer<api
 
 /// What is on the account and did not go out through this page.
 pub async fn others(slug: &str, service: Service) -> Answer<Vec<api::Other>> {
-    read(Request::get(&format!("{}/others", post(slug, service))).send().await).await
+    let at = format!("{}/others", post(slug, service));
+    let sent = std::pin::pin!(Request::get(&at).send());
+    match select(sent, TimeoutFuture::new(30_000)).await {
+        Either::Left((answer, _)) => read(answer).await,
+        Either::Right(_) => Err(SILENT.into()),
+    }
 }
 
 /// The clip is out by another way.

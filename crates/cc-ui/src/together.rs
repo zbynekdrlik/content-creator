@@ -11,7 +11,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::card::Unsaved;
-use crate::others::{Others, Question, Wanted, question};
+use crate::others::{Others, Question, Seen, Wanted, question};
 use crate::plan::{Choose, Choosing};
 use crate::{Told, server, words};
 
@@ -67,77 +67,125 @@ pub fn Together(
             && watched.with(Option::is_some)
     });
     let can_go = Memo::new(move |_| is_right.get() && !is_busy.get());
+    // What would go out. Nothing when nothing can.
+    let seen = Memo::new(move |_| {
+        if !is_right.get() {
+            return None;
+        }
+        let of = |clip: &api::Clip| {
+            let chosen = chosen.get();
+            let posts = clip.posts.iter().filter(|post| chosen.contains(&post.service));
+            posts.map(|post| (post.service, post.text.clone(), post.visibility)).collect()
+        };
+        Some(Seen {
+            posts: clip.with(|clip| clip.as_ref().map(of))?,
+            fingerprint: watched.get()?,
+            note: newest_note.get(),
+        })
+    });
     // Whether the clip is there already by another way.
     let asked = RwSignal::new(None::<Question>);
-    Effect::new(move |_| {
-        // The question was about these services and this video, and the notes that were there.
-        chosen.track();
-        newest_note.track();
-        watched.track();
-        is_right.track();
-        asked.set(None);
-    });
     let is_asked_there = Memo::new(move |_| asked.with(Option::is_some));
-    let go = move |wanted: Wanted, is_answered: bool| {
-        if !can_go.get_untracked() {
+    let is_looking = RwSignal::new(false);
+    Effect::new(move |_| {
+        // The question was about what the person saw.
+        let seen = seen.get();
+        if is_busy.get_untracked() {
+            // Our own press changes the page before its answer comes, and that ends the question.
             return;
         }
-        // What the person sees at this moment.
-        let fingerprint = watched.get_untracked().unwrap_or_default();
-        let seen_note = newest_note.get_untracked();
-        let posts = clip.with_untracked(|clip| {
-            clip.as_ref().map(|clip| clip.posts.clone()).unwrap_or_default()
-        });
-        let chosen_now = chosen.get_untracked();
-        is_busy.set(true);
-        troubles.set(Vec::new());
+        if asked
+            .with(|asked| asked.as_ref().is_some_and(|asked| Some(&asked.seen) != seen.as_ref()))
+        {
+            asked.set(None);
+            troubles.set(vec![words::CHANGED.into()]);
+        }
+    });
+    let give = move |wanted: Wanted, sent: Seen| async move {
+        let slug = slug.get_value();
+        let _ = asked.try_set(None);
+        let Seen { posts, fingerprint, note: seen_note } = sent;
+        for (service, seen, visibility) in posts {
+            let fingerprint = fingerprint.clone();
+            let answer = match wanted {
+                Wanted::At(at) => {
+                    let knows_others = true;
+                    let plan = api::MakePlan {
+                        seen,
+                        fingerprint,
+                        at,
+                        visibility,
+                        seen_note,
+                        knows_others,
+                    };
+                    server::plan(&slug, service, &plan).await
+                }
+                Wanted::Now => {
+                    server::press(&slug, service, seen, fingerprint, seen_note, true).await
+                }
+            };
+            match answer {
+                Ok(clip) => told.put(clip),
+                // The others go on: each is for itself.
+                Err(words) => {
+                    let _ = troubles.try_update(|all| {
+                        all.push(format!("{}: {words}", service.name()));
+                    });
+                }
+            }
+        }
+        told.load().await;
+        let _ = is_busy.try_set(false);
+        let _ = is_planning.try_set(false);
+    };
+    let begin = move || {
+        let can = can_go.get_untracked();
+        if can {
+            is_busy.set(true);
+            troubles.set(Vec::new());
+        }
+        can
+    };
+    // Publishes or plans, after the question about the account.
+    let go = move |wanted: Wanted| {
+        let Some(sent) = seen.get_untracked().filter(|_| begin()) else { return };
         spawn_local(async move {
-            let slug = slug.get_value();
-            for service in chosen_now.iter().filter(|_| !is_answered) {
-                if let Some(new) = question(&slug, *service, wanted).await {
-                    let _ = is_planning.try_set(false);
-                    let _ = asked.try_set(Some(new));
-                    let _ = is_busy.try_set(false);
-                    return;
-                }
+            let mut new = None;
+            for (service, ..) in sent.posts.iter().filter(|(one, ..)| one.is_asked_for_others()) {
+                is_looking.set(true);
+                new = question(&slug.get_value(), *service, wanted, &sent).await;
             }
-            let _ = asked.try_set(None);
-            for post in posts.into_iter().filter(|post| chosen_now.contains(&post.service)) {
-                let service = post.service;
-                let (seen, fingerprint) = (post.text, fingerprint.clone());
-                let answer = match wanted {
-                    Wanted::At(at) => {
-                        let visibility = post.visibility;
-                        let plan = api::MakePlan { seen, fingerprint, at, visibility, seen_note };
-                        server::plan(&slug, service, &plan).await
-                    }
-                    Wanted::Now => {
-                        server::press(&slug, service, seen, fingerprint, seen_note).await
-                    }
-                };
-                match answer {
-                    Ok(clip) => told.put(clip),
-                    // The others go on: each is for itself.
-                    Err(words) => {
-                        let _ = troubles.try_update(|all| {
-                            all.push(format!("{}: {words}", service.name()));
-                        });
-                    }
-                }
+            // The page may be at another clip by now.
+            let Some(now) = seen.try_get_untracked() else { return };
+            is_looking.set(false);
+            let is_given_up = wanted != Wanted::Now && !is_planning.get_untracked();
+            if now.as_ref() != Some(&sent) {
+                troubles.set(vec![words::CHANGED.into()]);
+                is_busy.set(false);
+            } else if is_given_up {
+                is_busy.set(false);
+            } else if new.is_some() {
+                is_planning.set(false);
+                asked.set(new);
+                is_busy.set(false);
+            } else {
+                give(wanted, sent).await;
             }
-            told.load().await;
-            let _ = is_busy.try_set(false);
-            let _ = is_planning.try_set(false);
         });
     };
+    let sure = Callback::new(move |question: Question| {
+        if begin() {
+            spawn_local(give(question.wanted, question.seen));
+        }
+    });
     let press = move |_| {
         if has_open_note.get_untracked() {
             is_asked.set(true);
         } else {
-            go(Wanted::Now, false);
+            go(Wanted::Now);
         }
     };
-    let confirm = Callback::new(move |at: DateTime| go(Wanted::At(at), false));
+    let confirm = Callback::new(move |at: DateTime| go(Wanted::At(at)));
     let already = Callback::new(move |()| {
         let find = |clip: &api::Clip| {
             let mut posts = clip.posts.iter();
@@ -152,13 +200,15 @@ pub fn Together(
         is_busy.set(true);
         spawn_local(async move {
             // Then it is not free any more, and so not chosen.
-            match server::already(&slug.get_value(), service, attempt).await {
+            let answer = server::already(&slug.get_value(), service, attempt).await;
+            let _ = asked.try_set(None);
+            match answer {
                 Ok(clip) => told.put(clip),
                 Err(words) => {
                     let _ = troubles.try_set(vec![format!("{}: {words}", service.name())]);
-                    told.load().await;
                 }
             }
+            told.load().await;
             let _ = is_busy.try_set(false);
         });
     });
@@ -193,7 +243,10 @@ pub fn Together(
         };
         posts.into_iter().map(tick).collect_view()
     };
-    let is_of_use = Memo::new(move |_| free.with(|free| free.len() > 1) || is_busy.get());
+    let is_of_use = Memo::new(move |_| {
+        // What is still chosen after an answer has to go on from here.
+        free.with(|free| free.len() > 1) || is_busy.get() || chosen.with(|all| !all.is_empty())
+    });
     let has_troubles = move || troubles.with(|all| !all.is_empty());
 
     view! {
@@ -243,13 +296,16 @@ pub fn Together(
                         back
                     />
                 </Show>
+                <Show when=move || is_looking.get()>
+                    <p role="status">{words::LOOKING}</p>
+                </Show>
                 // Below the key, so that the second click of a nervous finger does not answer it.
                 {move || asked.get().map(|question| view! {
                     <Others
                         question
                         is_off=is_busy
                         yes=already
-                        no=Callback::new(move |wanted| go(wanted, true))
+                        no=sure
                         back=Callback::new(move |()| asked.set(None))
                         more=more()
                     />
@@ -265,7 +321,7 @@ pub fn Together(
                             class="ws-key main"
                             on:click=move |_| {
                                 is_asked.set(false);
-                                go(Wanted::Now, false);
+                                go(Wanted::Now);
                             }
                         >
                             "Áno, zverejniť"

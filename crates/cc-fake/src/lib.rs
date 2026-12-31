@@ -94,6 +94,8 @@ pub enum Mode {
 
     /// Somebody has put out a video on TikTok by hand. Without this its list is empty. Not in `ALL`.
     ByHand,
+    /// The same with eleven videos more, the first of which has no address.
+    ManyByHand,
 }
 
 impl Mode {
@@ -155,6 +157,7 @@ impl Mode {
             "not-all" => Self::NotAll,
             "empty" => Self::Empty,
             "by-hand" => Self::ByHand,
+            "many-by-hand" => Self::ManyByHand,
             _ => return None,
         })
     }
@@ -1283,7 +1286,11 @@ async fn zernio_videos(
             "permalink": format!("https://www.tiktok.com/@ucet/video/{id}?utm_source=1") })
     };
     let mut all = Vec::new();
-    if mode == Mode::ByHand {
+    if mode == Mode::ManyByHand {
+        all.extend((0..11).map(|number| one(&format!("older-{number}"), "Staršie")));
+        all[0]["permalink"] = Value::Null;
+    }
+    if matches!(mode, Mode::ByHand | Mode::ManyByHand) {
         all.push(one("by-hand", "Aká je tvoja rýchlosť?"));
         let inner = fake.inner();
         let ours = inner.uploads.iter().enumerate().filter(|(_, upload)| upload.on == "tiktok");
@@ -1399,7 +1406,9 @@ async fn zernio_look(
             ("published", json!({ "status": "published", "platformPostUrl": null }))
         }
         _ => {
-            let link = format!("https://www.tiktok.com/@ucet/video/{id}");
+            // Not always written the same way as in the list.
+            let more = if mode == Mode::ByHand { "?utm_source=2" } else { "" };
+            let link = format!("https://www.tiktok.com/@ucet/video/{id}{more}");
             ("published", json!({ "status": "published", "platformPostUrl": link }))
         }
     };

@@ -350,7 +350,18 @@ async fn the_videos_on_tiktok_are_only_read() {
     std::fs::remove_file(rig.folder.path().join("tiktok.json")).unwrap();
     assert!(rig.services.on_tiktok().await.is_err());
     let calls: BTreeSet<_> = rig.fake.calls().into_iter().collect();
-    assert_eq!(calls, BTreeSet::from(["GET /zernio/accounts/{id}/posts".to_owned()]));
+    // The first says what the login may do.
+    let only = ["GET /zernio/accounts/{id}", "GET /zernio/accounts/{id}/posts"];
+    assert_eq!(calls, only.map(ToOwned::to_owned).into());
+}
+
+#[tokio::test]
+async fn a_login_that_may_do_too_much_does_not_read_the_videos_either() {
+    let rig = Rig::new().await;
+    rig.fake.behave("tiktok", Mode::TooMuch);
+    let trouble = rig.services.on_tiktok().await.unwrap_err();
+    assert_eq!(trouble.why, Why::TooMuch);
+    assert!(!rig.fake.calls().iter().any(|call| call == "GET /zernio/accounts/{id}/posts"));
 }
 
 #[tokio::test]
