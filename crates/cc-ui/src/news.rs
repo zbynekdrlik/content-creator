@@ -79,7 +79,7 @@ pub fn Row() -> impl IntoView {
         let steps = if apple() {
             [
                 "Otvorte túto stránku v Safari.",
-                "Dole ťuknite na Zdieľať (štvorček so šípkou).",
+                "Ťuknite na Zdieľať (štvorček so šípkou hore).",
                 "Vyberte „Pridať na plochu“ a potvrďte.",
                 "Otvorte Klipy z plochy, prihláste sa a zapnite upozornenia.",
             ]

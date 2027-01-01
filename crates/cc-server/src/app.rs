@@ -4,9 +4,9 @@ mod statistics;
 mod talk;
 mod uploads;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path as FilePath;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::extract::rejection::QueryRejection;
@@ -78,6 +78,10 @@ struct Inner {
     uploads: Option<Uploads>,
     /// Without it nobody gets notifications.
     push: Option<Push>,
+    /// The only service of phones that is written to, in tests.
+    only_phones_at: Option<String>,
+    /// What was sent and could not be taken away from the database.
+    sent: Mutex<BTreeSet<i64>>,
     /// Where people look at the clock on the wall.
     zone: TimeZone,
     /// Wakes the one that waits for the next plan.
@@ -157,6 +161,8 @@ impl App {
             clock: Clock::default(),
             uploads: None,
             push: None,
+            only_phones_at: None,
+            sent: Mutex::default(),
             zone: zone("Europe/Bratislava")?,
             replanned: Notify::new(),
             changed: broadcast::Sender::new(64),
@@ -175,13 +181,15 @@ impl App {
         self
     }
 
-    /// Lets people turn notifications on.
+    /// Lets people turn notifications on. With `only` no other service of phones is written to, so
+    /// that a test on a copy of the real data reaches nobody.
     ///
     /// # Panics
     /// When the app is in use already.
     #[must_use]
-    pub fn with_push(mut self, push: Push) -> Self {
-        Arc::get_mut(&mut self.0).expect("only a new app gets notifications").push = Some(push);
+    pub fn with_push(mut self, push: Push, only: Option<String>) -> Self {
+        let inner = Arc::get_mut(&mut self.0).expect("only a new app gets notifications");
+        (inner.push, inner.only_phones_at) = (Some(push), only);
         self
     }
 

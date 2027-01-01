@@ -93,6 +93,19 @@ test('an iPhone is told to install the page first', async ({ page, clip }) => {
   await expect(row(page).getByText('až keď si stránku pridáte na plochu')).toBeVisible();
   await expect(row(page).getByRole('button')).toHaveCount(0);
   await row(page).getByText('Ako mať Klipy v mobile ako appku').click();
-  await expect(row(page).getByText('Dole ťuknite na Zdieľať')).toBeVisible();
+  await expect(row(page).getByText('Ťuknite na Zdieľať')).toBeVisible();
   await fits(page);
+});
+
+test('a page that hears nothing any more can be loaded again with a key of its own', async ({ page, clip, allow }) => {
+  allow(/Failed to load resource/);
+  await page.route('**/api/clips', (route) => route.abort());
+  await page.goto('/');
+  const again = page.getByRole('button', { name: 'Načítať znova' });
+  await expect(again).toBeVisible();
+  await fits(page);
+  await page.unroute('**/api/clips');
+  await again.click();
+  await expect(page.getByText(clip.title)).toBeVisible();
+  await expect(again).toHaveCount(0);
 });

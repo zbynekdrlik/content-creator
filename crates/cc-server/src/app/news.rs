@@ -1,8 +1,9 @@
 //! Notifications to the phones of those who want them: what is new at the clips, and the devices.
 //! Nothing here publishes, and nothing waits for it.
 
-use std::collections::HashMap;
-use std::time::Duration;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use axum::extract::State;
 use axum::http::header;
@@ -19,8 +20,7 @@ use super::{Answer, App, Who};
 const LOOK: Duration = Duration::from_secs(30);
 /// Later than this nobody needs it any more, in seconds.
 const OLD: i64 = 24 * 60 * 60;
-/// So often it is tried once more when the service of a phone cannot.
-const TRIES: u32 = 3;
+/// When the service of a phone cannot, it is tried again, after longer and longer, until it is old.
 const AGAIN: Duration = Duration::from_mins(1);
 /// Longer than this no service makes us wait.
 const LONGEST: Duration = Duration::from_hours(1);
@@ -47,8 +47,15 @@ impl Pace {
     }
 }
 
-/// The fingerprints at the last look.
-type Looks = HashMap<String, Option<String>>;
+/// The fingerprints of all clips.
+type Videos = HashMap<String, Option<String>>;
+
+#[derive(Clone)]
+struct Looks {
+    last: Videos,
+    /// As the open pages were told.
+    shown: Videos,
+}
 
 impl App {
     /// From now on every device hears what is new. Without [`Self::with_push`] it does nothing.
@@ -66,7 +73,7 @@ impl App {
                 let round = tokio::spawn(app.clone().tell_news(before)).await;
                 let is_settled = match round {
                     Ok(Ok(now)) => {
-                        let is_settled = looks.as_ref() == Some(&now);
+                        let is_settled = looks.as_ref().is_some_and(|looks| looks.last == now.last);
                         looks = Some(now);
                         is_settled
                     }
@@ -94,28 +101,41 @@ impl App {
     async fn tell_news(self, before: Option<Looks>) -> Result<Looks, api::Error> {
         let looked = self.reading(move |app| {
             let clips = app.all_clips()?;
-            let now: Looks =
+            let now: Videos =
                 clips.iter().map(|clip| (clip.slug.clone(), clip.fingerprint.clone())).collect();
+            let mut shown = now.clone();
             // At the first look nobody knows yet which videos are whole.
-            if let Some(before) = before {
-                // The open pages show it too. Nobody else tells them of a folder.
-                for (slug, _) in now.iter().filter(|(slug, one)| before.get(*slug) != Some(*one)) {
-                    app.tell(slug);
-                }
-                let is_same = |clip: &api::Clip| before.get(&clip.slug) == Some(&clip.fingerprint);
+            if let Some(Looks { last, shown: before }) = before {
+                shown = before;
+                let is_same = |clip: &api::Clip| last.get(&clip.slug) == Some(&clip.fingerprint);
                 let clips: Vec<_> = clips.into_iter().filter(is_same).collect();
+                // The open pages show it too. Nobody else tells them of a folder.
+                for clip in &clips {
+                    if shown.get(&clip.slug) != Some(&clip.fingerprint) {
+                        shown.insert(clip.slug.clone(), clip.fingerprint.clone());
+                        app.tell(&clip.slug);
+                    }
+                }
                 app.0.store.look_for_news(&clips)?;
             }
-            Ok((now, app.0.store.waiting_news()?))
+            Ok((Looks { last: now, shown }, app.0.store.waiting_news()?))
         });
         let (now, waiting) = looked.await?;
         for (id, at, news) in waiting {
-            if crate::store::now() - at < OLD {
+            // One that could not be taken away the last time is not sent again.
+            let is_sent = self.sent().contains(&id);
+            if !is_sent && crate::store::now() - at < OLD {
                 self.send_to_all(&news).await?;
+                self.sent().insert(id);
             }
             self.0.store.end_news(id)?;
+            self.sent().remove(&id);
         }
         Ok(now)
+    }
+
+    fn sent(&self) -> MutexGuard<'_, BTreeSet<i64>> {
+        self.0.sent.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     async fn send_to_all(&self, news: &News) -> Result<(), api::Error> {
@@ -137,15 +157,18 @@ impl App {
     async fn send_to(self, device: Device, note: Note) {
         let Some(wait) = self.try_to(&device, &note).await else { return };
         tokio::spawn(async move {
-            let mut wait = wait;
-            for _ in 1..TRIES {
+            let (begun, mut wait, mut pause) = (Instant::now(), wait, AGAIN);
+            while (begun.elapsed() + wait).as_secs() < OLD.unsigned_abs() {
                 tokio::time::sleep(wait).await;
                 // It may have been turned off meanwhile.
                 if !self.0.store.devices().is_ok_and(|all| all.contains(&device)) {
                     return;
                 }
                 match self.try_to(&device, &note).await {
-                    Some(longer) => wait = longer,
+                    Some(wanted) => {
+                        pause = (pause * 2).min(LONGEST);
+                        wait = wanted.max(pause);
+                    }
                     None => return,
                 }
             }
@@ -155,7 +178,7 @@ impl App {
 
     /// How long to wait before another try, when there is to be one.
     async fn try_to(&self, device: &Device, note: &Note) -> Option<Duration> {
-        let push = self.0.push.as_ref()?;
+        let push = self.0.push.as_ref().filter(|_| self.may_reach(device))?;
         match push.send(device, note).await {
             Sent::Later(wait) => return Some(wait.unwrap_or(AGAIN).clamp(AGAIN, LONGEST)),
             Sent::Gone => {
@@ -169,6 +192,12 @@ impl App {
         None
     }
 
+    /// In a test only the stand-in.
+    fn may_reach(&self, device: &Device) -> bool {
+        let only = self.0.only_phones_at.as_ref();
+        only.is_none_or(|only| device.endpoint.starts_with(&format!("{only}/")))
+    }
+
     fn push(&self) -> Result<&Push, api::Error> {
         self.0.push.as_ref().ok_or(api::Error::NotFound)
     }
@@ -178,7 +207,7 @@ fn note(news: &News) -> Note {
     Note {
         open: Some(format!("/#/{}", news.slug)),
         // The same again takes the place of the one before, and two different ones stand together.
-        tag: Some(format!("{} {}", news.slug, news.title)),
+        tag: Some(format!("{} {} {}", news.slug, news.title, news.body)),
         ..Note::new(&news.title, &news.body)
     }
 }
@@ -193,8 +222,9 @@ pub async fn turn_on(
     Extension(Who(who)): Extension<Who>,
     Json(device): Json<Device>,
 ) -> Answer<()> {
-    if let Err(unfit) = app.push()?.knows(&device) {
-        tracing::warn!(who, %unfit, "this is no device");
+    let known = app.push()?.knows(&device);
+    if known.is_err() || !app.may_reach(&device) {
+        tracing::warn!(who, ?known, "this is no device");
         let words = "Tento prehliadač posiela upozornenia cez službu, ktorú nepoznáme.";
         return Err(api::Error::Text(words.into()).into());
     }

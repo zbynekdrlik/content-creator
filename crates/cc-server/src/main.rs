@@ -86,7 +86,11 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let config = Config::read(var)?;
     let listener = TcpListener::bind(("127.0.0.1", config.port)).await?;
     let mut store = Store::open(&config.data)?;
-    let push = push(&config)?;
+    // The page, the presses and the plans do not need it.
+    let push = push(&config).unwrap_or_else(|error| {
+        tracing::error!(%error, "nobody gets notifications");
+        None
+    });
     let pace = if config.stand_in.is_some() { Pace::of_tests() } else { Pace::default() };
     let uploads = config.data.join("uploads");
     let uploads = Uploads::new(uploads, config.clips.clone(), config.encoder)?;
@@ -106,7 +110,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     .with_clock(config.clock)
     .with_uploads(uploads);
     let app = match push {
-        Some(push) => app.with_push(push),
+        Some(push) => app.with_push(push, config.stand_in),
         None => app,
     };
     app.begin()?;

@@ -91,7 +91,14 @@ async fn only_a_known_service_is_written_to() {
     let (status, key) = rig.ask(Method::GET, "/api/notifications", &Value::Null).await;
     assert_eq!((status, key["key"].as_str().map(str::len)), (StatusCode::OK, Some(87)));
     let good = rig.fake.phone(&phones_at(&rig.settings), "jana");
-    for endpoint in ["http://127.0.0.1:1/push/jana", "https://example.org/x", "file:///etc", ""] {
+    for endpoint in [
+        "http://127.0.0.1:1/push/jana",
+        "https://example.org/x",
+        "file:///etc",
+        "",
+        // A real one, which no test may reach.
+        "https://fcm.googleapis.com/fcm/send/x",
+    ] {
         let bad = Device { endpoint: endpoint.into(), ..good.clone() };
         let answer = rig.ask(Method::POST, "/api/notifications/on", &json!(bad)).await;
         assert_eq!(answer.0, StatusCode::UNPROCESSABLE_ENTITY, "{endpoint}");

@@ -162,7 +162,8 @@ impl Rig {
         let uploads = Uploads::new(at.join("data/uploads"), at.join("clips"), encoder).unwrap();
         let app = app.with_clock(Clock::new(now, wake)).with_uploads(uploads);
         let key = Key::open(&at.join("data/push.key")).unwrap();
-        let app = app.with_push(Push::new(key, PAGE).unwrap().also(&phones_at(&settings)));
+        let phones = phones_at(&settings);
+        let app = app.with_push(Push::new(key, PAGE).unwrap().also(&phones), Some(phones));
         let base = listen(app.clone().router(&at.join("page"))).await;
         Self { fake, base, http: Client::new(), app, settings, folder, ahead }
     }
