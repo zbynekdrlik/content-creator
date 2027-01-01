@@ -1,4 +1,5 @@
 mod counts;
+mod devices;
 mod notes;
 mod plans;
 mod replies;
@@ -13,19 +14,21 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use cc_core::{Refusal, Service, State, Text, api};
 use cc_publish::{Done, Failure};
 pub use counts::{Count, Out};
+pub use devices::Device;
 use jiff::Timestamp;
 pub use plans::{Plan, Seen};
 pub use replies::{Begun, Reply};
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 
 /// Each runs once, in this order. A new one goes to the end; none of these is ever changed.
-const MIGRATIONS: [&str; 6] = [
+const MIGRATIONS: [&str; 7] = [
     include_str!("../migrations/001_posts_and_audit.sql"),
     include_str!("../migrations/002_where_it_is_at_the_service.sql"),
     include_str!("../migrations/003_attempts.sql"),
     include_str!("../migrations/004_notes.sql"),
     include_str!("../migrations/005_counts_and_replies.sql"),
     include_str!("../migrations/006_plans.sql"),
+    include_str!("../migrations/007_news.sql"),
 ];
 
 /// What we know about the clips, in SQLite. Every change is one transaction with its audit line.
