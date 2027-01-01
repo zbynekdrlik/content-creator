@@ -3,11 +3,16 @@
 
 use cc_core::api::Visibility;
 use cc_core::{Service, Text, api};
+use gloo_timers::future::TimeoutFuture;
 use jiff::civil::DateTime;
 use leptos::prelude::*;
+use leptos::task::spawn_local;
 
 use crate::plan::this_year;
 use crate::{server, words};
+
+/// So long the keys of a new question do nothing.
+const FRESH: u32 = 700;
 
 /// What the person has pressed.
 #[derive(Clone, Copy, PartialEq)]
@@ -94,7 +99,7 @@ pub fn Others(
             <p class="quiet">{words::NOT_ALL}</p>
         }
         .into_any(),
-        None => view! { <p class="problem">{words::OTHERS_UNKNOWN}</p> }.into_any(),
+        None => view! { <p class="problem" role="alert">{words::OTHERS_UNKNOWN}</p> }.into_any(),
     };
     let (when, label, open) = match wanted {
         Wanted::Now => (None, "Nie je tam, zverejniť", "Ešte sa nič nezverejnilo."),
@@ -105,6 +110,13 @@ pub fn Others(
     };
     // It comes in the place of the form, and whoever does not see it takes it for an end.
     let place = NodeRef::<leptos::html::Div>::new();
+    // Its keys come where the finger has just been, so the second click of a nervous one would answer.
+    let is_fresh = RwSignal::new(true);
+    spawn_local(async move {
+        TimeoutFuture::new(FRESH).await;
+        let _ = is_fresh.try_set(false);
+    });
+    let is_off = Signal::derive(move || is_off.get() || is_fresh.get());
     Effect::new(move |_| {
         if let Some(place) = place.get() {
             request_animation_frame(move || place.scroll_into_view());

@@ -8,12 +8,16 @@ use serde::{Deserialize, Serialize};
 use crate::plan::PlanState;
 use crate::{NoteState, Service, State, api};
 
-/// What the phones have been told about a clip.
+/// What the phones have been told about a clip. It is kept as text, so a new field needs a value
+/// for a text that is older than the field.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Told {
     fingerprint: Option<String>,
-    /// The newest note with an answer.
-    answered: i64,
+    /// How many notes have an answer.
+    answered: usize,
+    /// The video is another one than before a note that is still open.
+    is_edited: bool,
     /// The last press of each service, and what came of it.
     posts: BTreeMap<Service, (i64, State)>,
     /// The plans that were missed.
@@ -30,75 +34,88 @@ pub struct News {
 }
 
 impl Told {
-    /// How it stands with a clip. Nothing for one that a person cannot look at, or not yet: it
-    /// counts from the moment when it is whole.
+    /// What there is to tell about a clip after `before`, and what has been told then. Nothing as
+    /// long as the clip was never whole: it is new from the moment when a person can look at it.
     #[must_use]
-    pub fn of(clip: &api::Clip) -> Option<Self> {
-        if clip.is_gone || clip.is_broken {
+    pub fn next(before: Option<&Self>, clip: &api::Clip) -> Option<(Self, Vec<News>)> {
+        let is_whole = !clip.is_gone && !clip.is_broken && clip.fingerprint.is_some();
+        if before.is_none() && !is_whole {
             return None;
         }
-        let fingerprint = Some(clip.fingerprint.clone()?);
-        let done = clip.notes.iter().filter(|note| note.state == NoteState::Done);
-        let missed = clip.posts.iter().filter_map(|post| post.plan.as_ref());
-        Some(Self {
-            fingerprint,
-            answered: done.map(|note| note.id).max().unwrap_or(0),
-            posts: clip.posts.iter().map(|p| (p.service, (p.attempt, p.state))).collect(),
-            missed: missed.filter(|p| p.state == PlanState::Missed).map(|p| p.number).collect(),
-        })
-    }
-
-    /// What is new at a clip that is now `self`, when `before` is what was told of it.
-    #[must_use]
-    pub fn news(&self, before: Option<&Self>, clip: &api::Clip) -> Vec<News> {
-        let say = |title: &str, body: String| News {
+        // A clip whose folder is gone or broken shows only some of its posts: of the others, and of
+        // its video, the last that was told stays.
+        let mut now = before.cloned().unwrap_or_default();
+        if is_whole {
+            now.fingerprint.clone_from(&clip.fingerprint);
+        }
+        let is_done = |note: &&api::Note| note.state == NoteState::Done;
+        now.answered = clip.notes.iter().filter(is_done).count();
+        for post in &clip.posts {
+            now.posts.insert(post.service, (post.attempt, post.state));
+            if let Some(plan) = post.plan.as_ref().filter(|p| p.state == PlanState::Missed) {
+                now.missed.insert(plan.number);
+            }
+        }
+        let say = |title: &str, services: &str| News {
             slug: clip.slug.clone(),
             title: title.into(),
-            body: if body.is_empty() {
-                clip.title.clone()
-            } else {
-                format!("{}: {body}", clip.title)
+            body: match services {
+                "" => clip.title.clone(),
+                services => format!("{}: {services}", clip.title),
             },
         };
         let Some(before) = before else {
-            return vec![say("Pribudlo nové video", String::new())];
+            return Some((now, vec![say("Pribudlo nové video", "")]));
         };
+
         let mut news = Vec::new();
-        let is_open = clip.notes.iter().any(|note| note.state != NoteState::Done);
-        if self.answered > before.answered {
-            news.push(say("Úprava je hotová", "pri pripomienke je odpoveď".into()));
-        } else if self.fingerprint != before.fingerprint && !is_open {
-            // With an open note the work goes on, and its answer will say that it is done.
-            news.push(say("Nová verzia videa", String::new()));
+        let is_new_video = now.fingerprint != before.fingerprint;
+        let is_open = now.answered < clip.notes.len();
+        if now.answered > before.answered {
+            let is_edited = is_new_video || before.is_edited;
+            news.push(say(
+                if is_edited { "Úprava je hotová" } else { "Pripomienka má odpoveď" },
+                "",
+            ));
+            now.is_edited = false;
+        } else if is_new_video && is_open {
+            // The work goes on, and the answer will say that it is done.
+            now.is_edited = true;
+        } else if is_new_video {
+            news.push(say("Nová verzia videa", ""));
         }
-        // What a person has said themselves is no news from us.
-        let came = |state: State| {
-            let posts = clip.posts.iter().filter(|post| post.state == state && !post.by_hand);
-            let new = posts.filter(|post| {
-                before.posts.get(&post.service) != Some(&(post.attempt, post.state))
-            });
-            new.map(|post| post.service.name()).collect::<Vec<_>>().join(", ")
+        let names = |which: &dyn Fn(&api::Post) -> bool| {
+            let posts = clip.posts.iter().filter(|post| which(post));
+            posts.map(|post| post.service.name()).collect::<Vec<_>>().join(", ")
         };
-        for (state, title) in [
-            (State::Published, "Video je zverejnené"),
-            (State::Failed, "Video sa nezverejnilo"),
-            (State::Unknown, "Pozrite, či je video vonku"),
+        // What a person has said themselves, or taken back, is no news from us.
+        let is_news = |post: &api::Post| {
+            let last = before.posts.get(&post.service);
+            let is_taken_back =
+                post.state == State::Unknown && last == Some(&(post.attempt, State::Published));
+            !post.by_hand && !is_taken_back && last != Some(&(post.attempt, post.state))
+        };
+        for (state, is_hidden, title) in [
+            (State::Published, false, "Video je zverejnené"),
+            (State::Published, true, "Video je nahraté, ale nie je verejné"),
+            (State::Failed, false, "Video sa nezverejnilo"),
+            (State::Unknown, false, "Pozrite, či je video vonku"),
         ] {
-            let services = came(state);
+            let services =
+                names(&|post| (post.state, post.is_hidden) == (state, is_hidden) && is_news(post));
             if !services.is_empty() {
-                news.push(say(title, services));
+                news.push(say(title, &services));
             }
         }
-        let missed = clip.posts.iter().filter(|post| {
+        let missed = names(&|post| {
             post.plan.as_ref().is_some_and(|plan| {
                 plan.state == PlanState::Missed && !before.missed.contains(&plan.number)
             })
         });
-        let missed = missed.map(|post| post.service.name()).collect::<Vec<_>>().join(", ");
         if !missed.is_empty() {
-            news.push(say("Naplánované video nevyšlo", missed));
+            news.push(say("Naplánované video nevyšlo", &missed));
         }
-        news
+        Some((now, news))
     }
 }
 
@@ -160,10 +177,21 @@ mod tests {
         }
     }
 
+    /// What is told at the last of these, one after the other.
+    fn after(clips: &[&api::Clip]) -> Vec<(String, String)> {
+        let (mut told, mut last) = (None, Vec::new());
+        for clip in clips {
+            last = Vec::new();
+            if let Some((now, news)) = Told::next(told.as_ref(), clip) {
+                (told, last) = (Some(now), news);
+            }
+        }
+        last.into_iter().map(|news| (news.title, news.body)).collect()
+    }
+
     /// What is told when `before` has become `now`.
     fn told(before: &api::Clip, now: &api::Clip) -> Vec<(String, String)> {
-        let news = Told::of(now).unwrap().news(Told::of(before).as_ref(), now);
-        news.into_iter().map(|news| (news.title, news.body)).collect()
+        after(&[before, now])
     }
 
     fn one(title: &str, body: &str) -> Vec<(String, String)> {
@@ -177,7 +205,7 @@ mod tests {
             api::Clip { is_gone: true, ..clip() },
             api::Clip { fingerprint: None, ..clip() },
         ] {
-            assert_eq!(Told::of(&half), None);
+            assert_eq!(Told::next(None, &half), None);
             assert_eq!(told(&half, &clip()), one("Pribudlo nové video", "Klip"));
         }
         assert_eq!(told(&clip(), &clip()), []);
@@ -196,9 +224,16 @@ mod tests {
         };
         assert_eq!(told(&asked, &begun), []);
         let done = api::Clip { notes: vec![note(1, NoteState::Done)], ..begun.clone() };
-        let words = one("Úprava je hotová", "Klip: pri pripomienke je odpoveď");
-        assert_eq!(told(&begun, &done), words);
+        let words = one("Úprava je hotová", "Klip");
+        assert_eq!(after(&[&asked, &begun, &done]), words);
+        assert_eq!(after(&[&asked, &begun, &done, &done]), []);
         assert_eq!(told(&asked, &done), words);
+        // An answer without another video, and to the older of two notes.
+        let two = |old, new| api::Clip { notes: vec![note(2, new), note(1, old)], ..clip() };
+        let answer = one("Pripomienka má odpoveď", "Klip");
+        let (open, done_first) = (NoteState::Sent, NoteState::Done);
+        assert_eq!(told(&two(open, open), &two(open, done_first)), answer);
+        assert_eq!(told(&two(open, done_first), &two(done_first, done_first)), answer);
         assert_eq!(told(&done, &done), []);
         // A change that nobody has asked for here.
         let changed = api::Clip { fingerprint: video, ..clip() };
@@ -229,6 +264,14 @@ mod tests {
             post.by_hand = true;
         }
         assert_eq!(told(&clip(), &said), []);
+        // "It was a mistake."
+        assert_eq!(told(&said, &with(1, State::Unknown)), []);
+        let mut hidden = out.clone();
+        for post in &mut hidden.posts {
+            post.is_hidden = post.state == State::Published;
+        }
+        let words = one("Video je nahraté, ale nie je verejné", names);
+        assert_eq!(told(&away, &hidden), words);
     }
 
     #[test]
@@ -258,8 +301,29 @@ mod tests {
     }
 
     #[test]
+    fn a_clip_without_its_folder_still_has_results() {
+        let mut out = clip();
+        out.posts[0] = post(Service::Instagram, 1, State::Published);
+        out.posts[3] = post(Service::Youtube, 1, State::Publishing);
+        let gone = api::Clip {
+            is_gone: true,
+            is_broken: true,
+            fingerprint: None,
+            posts: vec![post(Service::Youtube, 1, State::Unknown)],
+            ..clip()
+        };
+        let words = one("Pozrite, či je video vonku", "Klip: YouTube Shorts");
+        assert_eq!(told(&out, &gone), words);
+        // And nothing is told again when the folder is there once more.
+        let mut back = out.clone();
+        back.posts[3].state = State::Unknown;
+        assert_eq!(after(&[&out, &gone, &back]), []);
+    }
+
+    #[test]
     fn it_is_kept_as_text() {
-        let told = Told::of(&clip()).unwrap();
+        let (told, _) = Told::next(None, &clip()).unwrap();
+        assert_eq!(serde_json::from_str::<Told>("{}").unwrap(), Told::default());
         let text = serde_json::to_string(&told).unwrap();
         assert_eq!(serde_json::from_str::<Told>(&text).unwrap(), told);
     }

@@ -58,46 +58,83 @@ impl Store {
         read().map_err(|e| broken(&e))
     }
 
-    /// What is new at these clips, and from now on it is told: whoever gets it here has to send it,
-    /// and nobody gets it again. What is there at the first start is not new.
+    /// Writes down what is new at these clips, for [`Self::waiting_news`]. What is there at the first
+    /// look is not new.
     ///
     /// # Errors
     /// When the database is broken.
-    pub fn news(&self, clips: &[api::Clip]) -> Result<Vec<News>, api::Error> {
+    pub fn look_for_news(&self, clips: &[api::Clip]) -> Result<(), api::Error> {
         let mut db = self.db();
-        let mut take = || {
+        let mut look = || {
             let step = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let is_first = step.execute("INSERT OR IGNORE INTO told_begun VALUES (1)", [])? == 1;
-            let mut news = Vec::new();
             for clip in clips {
-                let Some(now) = Told::of(clip) else { continue };
-                let before: Option<String> = step
+                let text: Option<String> = step
                     .prepare_cached("SELECT what FROM told WHERE clip = ?")?
                     .query_row([&clip.slug], |row| row.get(0))
                     .optional()?;
-                // What an older version cannot read is not new either.
-                let before = before.map(|text| {
-                    serde_json::from_str(&text).unwrap_or_else(|error| {
+                let read = text.as_deref().map(serde_json::from_str::<Told>);
+                let (before, is_readable) = match read {
+                    None => (None, true),
+                    Some(Ok(before)) => (Some(before), true),
+                    Some(Err(error)) => {
                         tracing::error!(%error, clip = clip.slug, "what was told is not read");
-                        now.clone()
-                    })
-                });
+                        (None, false)
+                    }
+                };
+                let Some((now, news)) = Told::next(before.as_ref(), clip) else { continue };
                 if before.as_ref() == Some(&now) {
                     continue;
                 }
-                if !is_first {
-                    news.extend(now.news(before.as_ref(), clip));
+                // Of a clip whose line cannot be read nobody knows what is new: it begins again.
+                if !is_first && is_readable {
+                    for one in &news {
+                        step.prepare_cached("INSERT INTO news (what, at) VALUES (?, ?)")?
+                            .execute(params![text_of(one)?, super::now()])?;
+                    }
                 }
-                let text = serde_json::to_string(&now)
-                    .map_err(|error| rusqlite::Error::ToSqlConversionFailure(error.into()))?;
                 step.prepare_cached("INSERT OR REPLACE INTO told VALUES (?, ?)")?
-                    .execute([&clip.slug, &text])?;
+                    .execute([&clip.slug, &text_of(&now)?])?;
             }
-            step.commit()?;
-            Ok(news)
+            step.commit()
         };
-        take().map_err(|e| broken(&e))
+        look().map_err(|e| broken(&e))
     }
+
+    /// The oldest first, each with its number and its Unix time.
+    ///
+    /// # Errors
+    /// When the database is broken.
+    pub fn waiting_news(&self) -> Result<Vec<(i64, i64, News)>, api::Error> {
+        let read = || {
+            self.db()
+                .prepare_cached("SELECT id, at, what FROM news ORDER BY id")?
+                .query_map([], |row| {
+                    let text: String = row.get(2)?;
+                    let news = serde_json::from_str(&text).map_err(|error| {
+                        let text = rusqlite::types::Type::Text;
+                        rusqlite::Error::FromSqlConversionFailure(2, text, error.into())
+                    })?;
+                    Ok((row.get(0)?, row.get(1)?, news))
+                })?
+                .collect::<rusqlite::Result<_>>()
+        };
+        read().map_err(|e| broken(&e))
+    }
+
+    /// It was sent, or is not worth it any more.
+    ///
+    /// # Errors
+    /// When the database is broken.
+    pub fn end_news(&self, id: i64) -> Result<(), api::Error> {
+        let ended = self.db().execute("DELETE FROM news WHERE id = ?", [id]);
+        ended.map(|_| ()).map_err(|e| broken(&e))
+    }
+}
+
+fn text_of(what: &impl serde::Serialize) -> rusqlite::Result<String> {
+    serde_json::to_string(what)
+        .map_err(|error| rusqlite::Error::ToSqlConversionFailure(error.into()))
 }
 
 #[cfg(test)]
@@ -149,23 +186,43 @@ mod tests {
         store.add_device("a", &device("0", "2")).unwrap();
     }
 
+    /// What is new at these clips, as it is sent.
+    fn sent(store: &Store, clips: &[api::Clip]) -> Vec<String> {
+        store.look_for_news(clips).unwrap();
+        let waiting = store.waiting_news().unwrap();
+        for (id, ..) in &waiting {
+            store.end_news(*id).unwrap();
+        }
+        waiting.into_iter().map(|(_, _, news)| news.slug).collect()
+    }
+
     #[test]
-    fn news_is_given_once_and_over_a_restart() {
+    fn news_is_told_once_and_over_a_restart() {
         let (folder, store) = store();
-        assert_eq!(store.news(&[clip("old", "a")]).unwrap(), []);
-        drop(store);
-        let store = Store::open(&folder.path().join("data")).unwrap();
+        assert_eq!(sent(&store, &[clip("old", "a")]), [""; 0]);
         let clips = [clip("old", "a"), clip("new", "a")];
-        let news = store.news(&clips).unwrap();
-        assert_eq!(news.iter().map(|n| &*n.slug).collect::<Vec<_>>(), ["new"]);
-        assert_eq!(store.news(&clips).unwrap(), []);
-        assert_eq!(store.news(&[clip("old", "b")]).unwrap().len(), 1);
+        store.look_for_news(&clips).unwrap();
+        drop(store);
+        // The one before has ended before it could send.
+        let store = Store::open(&folder.path().join("data")).unwrap();
+        assert_eq!(sent(&store, &clips), ["new"]);
+        assert_eq!(sent(&store, &clips), [""; 0]);
+        assert_eq!(sent(&store, &[clip("old", "b")]), ["old"]);
     }
 
     #[test]
     fn the_first_start_may_have_no_clips() {
         let (_folder, store) = store();
-        assert_eq!(store.news(&[]).unwrap(), []);
-        assert_eq!(store.news(&[clip("new", "a")]).unwrap().len(), 1);
+        assert_eq!(sent(&store, &[]), [""; 0]);
+        assert_eq!(sent(&store, &[clip("new", "a")]), ["new"]);
+    }
+
+    #[test]
+    fn a_line_that_cannot_be_read_does_not_silence_its_clip() {
+        let (_folder, store) = store();
+        assert_eq!(sent(&store, &[clip("old", "a")]), [""; 0]);
+        store.db().execute("UPDATE told SET what = 'x'", []).unwrap();
+        assert_eq!(sent(&store, &[clip("old", "b")]), [""; 0]);
+        assert_eq!(sent(&store, &[clip("old", "c")]), ["old"]);
     }
 }

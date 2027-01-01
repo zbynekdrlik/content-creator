@@ -15,5 +15,15 @@ CREATE TABLE told (
     what TEXT NOT NULL
 ) STRICT;
 
--- One line as soon as all the clips of the first start are in `told`: none of them is new.
+-- One line after the first look: the clips that were whole then are in `told`, and none of them is
+-- new.
 CREATE TABLE told_begun (one INTEGER PRIMARY KEY CHECK (one = 1)) STRICT;
+
+-- Notifications (JSON, `cc_core::news::News`) that are not sent yet. They are written together with
+-- `told`, so a server that ends in between loses none.
+CREATE TABLE news (
+    id   INTEGER PRIMARY KEY AUTOINCREMENT,
+    what TEXT NOT NULL,
+    -- Unix time.
+    at   INTEGER NOT NULL
+) STRICT;

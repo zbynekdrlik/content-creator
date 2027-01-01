@@ -644,7 +644,7 @@ mod tests {
         assert_eq!(TABLES.map(|table| rows(&db, table)), before);
         assert!(rows(&db, "counts").is_empty() && rows(&db, "replies").is_empty());
         let version: u32 = db.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version as usize, MIGRATIONS.len());
         // The audit is still only added to.
         assert!(db.execute("DELETE FROM audit", []).is_err());
         drop(db);
@@ -688,7 +688,46 @@ mod tests {
         assert_eq!(TABLES.map(|table| rows(&db, table)), before);
         assert!(rows(&db, "plans").is_empty());
         let version: u32 = db.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version as usize, MIGRATIONS.len());
+        assert!(db.execute("DELETE FROM audit", []).is_err());
+    }
+
+    #[test]
+    fn migration_007_leaves_all_that_was_there_as_it_was() {
+        const TABLES: [&str; 7] =
+            ["posts", "audit", "notes", "counts", "replies", "revoked", "plans"];
+        let folder = tempfile::tempdir().unwrap();
+        let db = Connection::open(folder.path().join("content-creator.db")).unwrap();
+        for migration in &MIGRATIONS[..6] {
+            db.execute_batch(migration).unwrap();
+        }
+        db.pragma_update(None, "user_version", 6).unwrap();
+        db.execute_batch(
+            "INSERT INTO posts (clip, service, state, title, text, by_hand, attempt)
+             VALUES ('a', 'youtube', 'draft', 'Názov', 'Popis', 0, 2);
+             INSERT INTO audit (at, who, clip, service, what, title, text, answer, attempt)
+             VALUES ('2026-12-28T10:00:00Z', 'Jana', 'a', 'youtube', 'pressed', 'Názov', 'Popis', NULL, 2);
+             INSERT INTO notes (key, clip, fingerprint, seconds, text, who, state, taken)
+             VALUES ('12345678', 'a', 'f', 3, 'Titulky', 'Jana', 'taken', '2026-12-28T10:02:00Z');
+             INSERT INTO counts VALUES
+                 ('a', 'youtube', '2026-12-28', 'x', '2026-12-28T10:00:00Z', 5, 0, NULL, 1, 2, '2026-12-26');
+             INSERT INTO replies (key, clip, service, comment, who, at, state, why, decided)
+             VALUES ('12345678', 'a', 'youtube', 'c', 'Jana', '2026-12-28T10:00:00Z', 'unknown', NULL, 'there');
+             INSERT INTO revoked VALUES ('youtube', 17);
+             INSERT INTO plans (clip, service, at, who, fingerprint, title, text, visibility, after_note)
+             VALUES ('a', 'youtube', 1800000000, 'Jana', 'f', 'Názov', 'Popis', 'public', 1);",
+        )
+        .unwrap();
+        let before = TABLES.map(|table| rows(&db, table));
+        assert_eq!(before.each_ref().map(Vec::len), [1; 7]);
+        drop(db);
+
+        let store = Store::open(folder.path()).unwrap();
+        let db = store.db();
+        assert_eq!(TABLES.map(|table| rows(&db, table)), before);
+        for new in ["devices", "told", "told_begun", "news"] {
+            assert!(rows(&db, new).is_empty(), "{new}");
+        }
         assert!(db.execute("DELETE FROM audit", []).is_err());
     }
 

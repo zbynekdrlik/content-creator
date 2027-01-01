@@ -933,7 +933,12 @@ async fn others(
         return Err(api::Error::NotFound.into());
     }
     let all = app.0.services.on_tiktok().await.map_err(|trouble| {
-        tracing::warn!(?trouble, "the videos of the account are not known");
+        tracing::warn!(
+            who,
+            clip = slug,
+            ?trouble,
+            "asked whether it is there, and the list is not known"
+        );
         api::Error::Server
     })?;
     let ours = app.0.store.links(service)?;

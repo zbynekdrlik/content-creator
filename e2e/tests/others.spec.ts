@@ -242,6 +242,8 @@ test('nobody can miss that a plan is not kept before the answer', async ({ page,
   await together.getByLabel('Čas na Slovensku').fill('19:00');
   await together.getByRole('button', { name: 'Potvrdiť plán' }).click();
   const yes = together.getByRole('button', { name: 'Nie je tam, naplánovať' });
+  // The second click of a nervous finger answers nothing.
+  await expect(yes).toBeDisabled();
   await expect(together.getByText('Plán ešte nie je uložený.')).toBeInViewport({ ratio: 1 });
   await expect(yes).toBeInViewport({ ratio: 1 });
   await fits(page);
