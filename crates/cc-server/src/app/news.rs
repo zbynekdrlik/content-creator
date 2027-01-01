@@ -109,6 +109,7 @@ impl App {
                 shown = before;
                 let is_same = |clip: &api::Clip| last.get(&clip.slug) == Some(&clip.fingerprint);
                 let clips: Vec<_> = clips.into_iter().filter(is_same).collect();
+                app.0.store.look_for_news(&clips)?;
                 // The open pages show it too. Nobody else tells them of a folder.
                 for clip in &clips {
                     if shown.get(&clip.slug) != Some(&clip.fingerprint) {
@@ -116,7 +117,6 @@ impl App {
                         app.tell(&clip.slug);
                     }
                 }
-                app.0.store.look_for_news(&clips)?;
             }
             Ok((Looks { last: now, shown }, app.0.store.waiting_news()?))
         });
@@ -128,8 +128,11 @@ impl App {
                 self.send_to_all(&news).await?;
                 self.sent().insert(id);
             }
-            self.0.store.end_news(id)?;
-            self.sent().remove(&id);
+            match self.0.store.end_news(id) {
+                Ok(()) => drop(self.sent().remove(&id)),
+                // The others do not wait for it, and the next look tries it again.
+                Err(error) => tracing::error!(?error, id, "a notification that was sent stays"),
+            }
         }
         Ok(now)
     }
