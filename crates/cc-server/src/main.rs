@@ -13,6 +13,9 @@ use wstack_push::{Key, Push};
 /// So often the numbers of the videos are read when nobody looks at them.
 const READ_EVERY: Duration = Duration::from_hours(6);
 
+/// The shortest pause between two questions about a video whose result is not known.
+const ASK_AGAIN: Duration = Duration::from_mins(1);
+
 const USAGE: &str = "cc-server                      the page, set by environment variables
 cc-server connect-youtube [--port <port>] [--redirect <https address that leads to it>]
 cc-server notes list           the open notes of the page, one JSON object on a line
@@ -91,6 +94,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         tracing::error!(%error, "nobody gets notifications");
         None
     });
+    let is_real = config.stand_in.is_none();
     let pace = if config.stand_in.is_some() { Pace::of_tests() } else { Pace::default() };
     let uploads = config.data.join("uploads");
     let uploads = Uploads::new(uploads, config.clips.clone(), config.encoder)?;
@@ -115,6 +119,10 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     };
     app.begin()?;
     app.begin_plans();
+    if is_real {
+        // In the browser tests it would end at any moment what another test is about.
+        app.begin_asking(ASK_AGAIN);
+    }
     app.begin_reading(READ_EVERY);
     app.begin_news(pace);
     // The store holds the lock of the folder, so the socket there is ours.

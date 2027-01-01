@@ -117,6 +117,7 @@ pub fn Card(
     let is_silent = Memo::new(move |_| post.with(|p| p.as_ref().is_some_and(|p| p.is_silent)));
     let does_not_know =
         Memo::new(move |_| post.with(|p| p.as_ref().is_some_and(|p| p.does_not_know)));
+    let is_working = Memo::new(move |_| post.with(|p| p.as_ref().is_some_and(|p| p.is_working)));
     let plan = Memo::new(move |_| post.with(|p| words::planned(p.as_ref()?).cloned()));
     let plan_is = Memo::new(move |_| plan.with(|p| p.as_ref().map(|p| (p.number, p.state))));
     let is_waiting = Memo::new(move |_| matches!(plan_is.get(), Some((_, PlanState::Waiting))));
@@ -474,13 +475,16 @@ pub fn Card(
                 {choose}
             </Show>
             <Show when=move || state.get() == State::Unknown>
+                <Show when=move || is_working.get()>
+                    <p>{words::WORKING}</p>
+                </Show>
                 <Show when=move || does_not_know.get()>
                     <p>{words::DOES_NOT_KNOW}</p>
                 </Show>
                 <Show when=move || is_silent.get()>
                     <p class="problem">{words::SILENT}</p>
                 </Show>
-                {move || early.get().map(|when| view! { <p>{words::too_early(&when)}</p> })}
+                {move || early.get().filter(|_| !is_working.get()).map(|when| view! { <p>{words::too_early(&when)}</p> })}
                 <div class="keys">
                     <button type="button" class="ws-key" disabled=is_busy on:click=move |_| looked(true)>
                         "Video tam je"
@@ -488,7 +492,7 @@ pub fn Card(
                     <button
                         type="button"
                         class="ws-key"
-                        disabled=move || is_busy.get() || early.with(Option::is_some)
+                        disabled=move || is_busy.get() || is_working.get() || early.with(Option::is_some)
                         on:click=move |_| looked(false)
                     >
                         "Video tam nie je"

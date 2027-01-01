@@ -1,8 +1,133 @@
-use std::time::Duration;
+//! What came of a press when the service took longer than we have waited. The services are asked again
+//! by the server itself; this only reads.
 
-use super::App;
+use std::collections::{HashMap, HashSet};
+use std::sync::{MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use cc_publish::{Done, Said};
+
+use super::{App, Late};
+use crate::store::{Attempt, Row, now};
+
+/// After this time nobody asks any more, and a person decides also against the service.
+const A_DAY: Duration = Duration::from_hours(24);
+/// The longest pause between two questions about the same video.
+const LONGEST: Duration = Duration::from_mins(15);
+/// So often it is asked soon for the address of a video that is out, and then it is out without one.
+const LOOKS_FOR_LINK: u32 = 3;
+
+struct Asked {
+    at: Instant,
+    /// How often it was out without an address.
+    linkless: u32,
+}
+
+/// How long the result has been unknown.
+fn age(row: &Row) -> Duration {
+    let since = row.since.map_or(0, |since| now().saturating_sub(since));
+    Duration::from_secs(u64::try_from(since).unwrap_or(0))
+}
+
+/// The older it is, the less is new.
+fn pause(age: Duration, least: Duration) -> Duration {
+    (age / 10).clamp(least, LONGEST.max(least))
+}
 
 impl App {
-    /// From now on the services are asked again for every result that is not known.
-    pub const fn begin_asking(&self, _least: Duration) {}
+    /// From now on the services are asked again for every result that is not known. `least` is the
+    /// shortest pause.
+    pub fn begin_asking(&self, least: Duration) {
+        let app = self.clone();
+        tokio::spawn(async move {
+            let mut asked = HashMap::new();
+            loop {
+                tokio::time::sleep(least).await;
+                let round = app.clone().ask_again(asked, least);
+                // In a task of its own, so that not even a panic ends this.
+                asked = tokio::spawn(round).await.unwrap_or_else(|error| {
+                    tracing::error!(%error, "asking again");
+                    HashMap::new()
+                });
+            }
+        });
+    }
+
+    async fn ask_again(
+        self,
+        mut asked: HashMap<Attempt, Asked>,
+        least: Duration,
+    ) -> HashMap<Attempt, Asked> {
+        let Ok(unknown) = self.0.store.unknown() else { return asked };
+        asked.retain(|attempt, _| unknown.contains(attempt));
+        for attempt in unknown {
+            // It may have been decided while the ones before it were asked for.
+            let (Ok(row), Some(place)) = (self.0.store.attempt(&attempt), self.place(&attempt))
+            else {
+                continue;
+            };
+            let linkless = match asked.get(&attempt) {
+                _ if age(&row) >= A_DAY => continue,
+                Some(last) if last.linkless == 0 && last.at.elapsed() < pause(age(&row), least) => {
+                    continue;
+                }
+                last => last.map_or(0, |last| last.linkless),
+            };
+            // Nothing when the service is busy with another clip. Then it is the next round's.
+            let Some(said) = self.0.services.look_now(attempt.service, &place).await else {
+                continue;
+            };
+            self.works_on(&attempt, matches!(said, Said::Working));
+            let mut last = Asked { at: Instant::now(), linkless: 0 };
+            match said {
+                Said::Sure(Ok(Done { link: None, note: None, .. }))
+                    if linkless < LOOKS_FOR_LINK =>
+                {
+                    last.linkless = linkless + 1;
+                }
+                Said::Sure(result) => {
+                    self.record(&attempt, Late::Look, result).await;
+                }
+                Said::Working | Said::Open | Said::Silent => {}
+            }
+            asked.insert(attempt, last);
+        }
+        asked
+    }
+
+    fn working(&self) -> MutexGuard<'_, HashSet<Attempt>> {
+        self.0.working.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Keeps what the service has said last: whether it still works on the video.
+    pub(super) fn works_on(&self, attempt: &Attempt, is_it: bool) {
+        let is_new = if is_it {
+            self.working().insert(attempt.clone())
+        } else {
+            self.working().remove(attempt)
+        };
+        if is_new {
+            tracing::info!(?attempt, is_it, "whether the service still works on it");
+            self.tell(&attempt.clip);
+        }
+    }
+
+    /// As long as this is so, nobody can say that the video is not there: it would go out twice.
+    pub(super) fn is_working(&self, attempt: &Attempt, row: &Row) -> bool {
+        age(row) < A_DAY && self.working().contains(attempt)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pauses_grow_and_have_an_end() {
+        let minutes = Duration::from_mins;
+        let least = minutes(1);
+        for (old, long) in [(0, 1), (10, 1), (60, 6), (150, 15), (1000, 15)] {
+            assert_eq!(pause(minutes(old), least), minutes(long), "{old}");
+        }
+    }
 }

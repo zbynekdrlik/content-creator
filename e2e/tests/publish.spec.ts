@@ -209,3 +209,19 @@ test('an answer that takes long reaches the page by itself', async ({ clip, allo
   await missing.click();
   await expect(card.getByText('Čaká na zverejnenie')).toBeVisible();
 });
+
+test('nobody says that a video is missing while TikTok still works on it', async ({ page, clip, allow }) => {
+  await clip.behave('tiktok', 'error-and-lost');
+  const card = (await clip.open()).card('tiktok');
+  await card.getByRole('button', { name: 'Zverejniť' }).click();
+  const missing = card.getByRole('button', { name: 'Video tam nie je' });
+  await expect(missing).toBeEnabled({ timeout: 20_000 });
+  allow(/status of 422/);
+  await missing.click();
+  await expect(card.getByText('Služba video ešte spracúva. Niekedy to trvá aj vyše hodiny.')).toBeVisible({ timeout: 15_000 });
+  await expect(missing).toBeDisabled();
+  await expect(card.getByText('Treba skontrolovať')).toBeVisible();
+  await fits(page);
+  await card.getByRole('button', { name: 'Video tam je' }).click();
+  await expect(card.getByText('Zverejnené', { exact: true })).toBeVisible();
+});

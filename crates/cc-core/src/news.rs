@@ -99,7 +99,7 @@ impl Told {
             (State::Published, false, "Video je zverejnené"),
             (State::Published, true, "Video je nahraté, ale nie je verejné"),
             (State::Failed, false, "Video sa nezverejnilo"),
-            (State::Unknown, false, "Pozrite, či je video vonku"),
+            (State::Unknown, false, "Ešte nie je isté, či je video vonku"),
         ] {
             let services =
                 names(&|post| (post.state, post.is_hidden) == (state, is_hidden) && is_news(post));
@@ -259,7 +259,10 @@ mod tests {
         assert_eq!(told(&away, &failed), one("Video sa nezverejnilo", names));
         // Once more the same, after another press.
         assert_eq!(told(&failed, &with(2, State::Failed)), one("Video sa nezverejnilo", names));
-        assert_eq!(told(&away, &with(1, State::Unknown)), one("Pozrite, či je video vonku", names));
+        assert_eq!(
+            told(&away, &with(1, State::Unknown)),
+            one("Ešte nie je isté, či je video vonku", names)
+        );
         let mut said = out.clone();
         for post in &mut said.posts {
             post.by_hand = true;
@@ -313,7 +316,7 @@ mod tests {
             posts: vec![post(Service::Youtube, 1, State::Unknown)],
             ..clip()
         };
-        let words = one("Pozrite, či je video vonku", "Klip: YouTube Shorts");
+        let words = one("Ešte nie je isté, či je video vonku", "Klip: YouTube Shorts");
         assert_eq!(told(&out, &gone), words);
         // And nothing is told again when the folder is there once more.
         let mut back = out.clone();

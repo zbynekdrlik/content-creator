@@ -5,7 +5,7 @@ mod statistics;
 mod talk;
 mod uploads;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path as FilePath;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -47,6 +47,9 @@ const OTHERS: usize = 10;
 const NOT_ASKED: &str =
     "Nič sa nezverejnilo. Načítajte stránku znova: opýta sa vás, či klip na TikToku už nie je.";
 
+const STILL_WORKING: &str = "Služba video ešte spracúva, preto sa nedá potvrdiť, že tam nie je: \
+    mohlo by vyjsť dvakrát. Stránka sa jej pýta sama a výsledok tu uvidíte.";
+
 /// Something is said on a quiet connection, or Cloudflare ends it after 100 seconds.
 const QUIET: Duration = Duration::from_secs(30);
 /// So long a person waits for a service to say whether the video is there. The question goes on.
@@ -83,6 +86,8 @@ struct Inner {
     only_phones_at: Option<String>,
     /// What was sent and could not be taken away from the database.
     sent: Mutex<BTreeSet<i64>>,
+    /// The videos of which the service has said last that it still works on them.
+    working: Mutex<HashSet<Attempt>>,
     /// Where people look at the clock on the wall.
     zone: TimeZone,
     /// Wakes the one that waits for the next plan.
@@ -164,6 +169,7 @@ impl App {
             push: None,
             only_phones_at: None,
             sent: Mutex::default(),
+            working: Mutex::default(),
             zone: zone("Europe/Bratislava")?,
             replanned: Notify::new(),
             changed: broadcast::Sender::new(64),
@@ -298,7 +304,8 @@ impl App {
                     let is_written = self.record(&attempt, Late::Look, result).await;
                     return asking.stage(if is_written { Stage::Settled } else { Stage::TooLate });
                 }
-                Some(Said::Open) => {
+                Some(said @ (Said::Open | Said::Working)) => {
+                    self.works_on(&attempt, matches!(said, Said::Working));
                     asking.stage(Stage::Open);
                     // Whoever has waited may be gone from here, but not from the page.
                     return self.tell(&attempt.clip);
@@ -451,6 +458,7 @@ impl App {
         let plan = self.planned(of.clip, of.service, found, &row)?;
         let ask = self.0.asks.about(&attempt).filter(|_| row.state == PostState::Unknown);
         let wait = row.wait(self.0.look_after);
+        let is_working = row.state == PostState::Unknown && self.is_working(&attempt, &row);
         let not_public = Note::NotPublic.words();
         let mut note = row.note.filter(|note| !self.0.services.is_mended(of.service, note));
         let mut is_hidden = false;
@@ -474,8 +482,8 @@ impl App {
             account: self.0.addresses.get(&of.service).cloned(),
             wait,
             attempt: row.attempt,
-            does_not_know: ask.is_some_and(|ask| ask.does_not_know()),
-            is_working: false,
+            does_not_know: !is_working && ask.is_some_and(|ask| ask.does_not_know()),
+            is_working,
             is_silent: ask.is_some_and(|ask| ask.is_silent(self.silence())),
             state: row.state,
             text: row.text,
@@ -923,6 +931,10 @@ async fn looked(
             }
             _ => return Err(api::Error::Busy.into()),
         }
+    }
+    // Also when this person has not waited for the answer of the service.
+    if !looked.is_there && app.is_working(&attempt, &app.0.store.attempt(&attempt)?) {
+        return Err(api::Error::Text(STILL_WORKING.into()).into());
     }
     app.0.store.looked(&attempt, &who, what, after)?;
     app.tell(&slug);
