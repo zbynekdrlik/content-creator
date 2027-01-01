@@ -11,6 +11,7 @@ use jiff::{SignedDuration, Timestamp};
 use reqwest::{Client, Method, StatusCode};
 use serde_json::Value;
 use tempfile::TempDir;
+use wstack_push::{Key, Push};
 
 pub const VIDEO: &[u8] = b"0123456789";
 /// Its SHA-256.
@@ -62,6 +63,11 @@ pub fn put_clip(folder: &Path, slug: &str) {
         "tiktok": { "text": "Návrh #viera" },
     }});
     std::fs::write(clip.join("clip.json"), file.to_string()).unwrap();
+}
+
+/// The fake is the service of the phones too.
+pub fn phones_at(settings: &Settings) -> String {
+    settings.graph.strip_suffix("/graph").unwrap().to_owned()
 }
 
 /// What is in `folder` as it is now, for the next server: the first one still holds its own data.
@@ -155,6 +161,8 @@ impl Rig {
         let encoder = encoder.map(Into::into).to_vec();
         let uploads = Uploads::new(at.join("data/uploads"), at.join("clips"), encoder).unwrap();
         let app = app.with_clock(Clock::new(now, wake)).with_uploads(uploads);
+        let key = Key::open(&at.join("data/push.key")).unwrap();
+        let app = app.with_push(Push::new(key, PAGE).unwrap().also(&phones_at(&settings)));
         let base = listen(app.clone().router(&at.join("page"))).await;
         Self { fake, base, http: Client::new(), app, settings, folder, ahead }
     }
@@ -184,6 +192,13 @@ impl Rig {
         let at = format!("{}/api/clips/{CLIP}", self.base);
         let clip: api::Clip = self.http.get(at).send().await.unwrap().json().await.unwrap();
         clip.posts.into_iter().find(|post| post.service == service).unwrap()
+    }
+
+    /// Of the video of the first clip as it is now.
+    pub async fn fingerprint(&self) -> Option<String> {
+        let at = format!("{}/api/clips/{CLIP}", self.base);
+        let clip: api::Clip = self.http.get(at).send().await.unwrap().json().await.unwrap();
+        clip.fingerprint
     }
 
     /// When it is not on its way any more.

@@ -6,6 +6,7 @@ mod clip;
 mod connect;
 mod early;
 mod list;
+mod news;
 mod notes;
 mod others;
 mod plan;
@@ -95,6 +96,7 @@ fn Page() -> impl IntoView {
     provide_context(told);
     provide_context(card::Unsaved::new());
     provide_context(talk::Drafts::default());
+    provide_context(news::Phone::new());
     leptos::task::spawn_local(server::follow(move || told.load()));
 
     let version = RwSignal::new(String::new());

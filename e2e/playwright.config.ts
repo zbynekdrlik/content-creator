@@ -68,8 +68,10 @@ export default defineConfig({
   timeout: 30_000,
   use: { baseURL: `http://127.0.0.1:${PORT}`, trace: 'retain-on-failure', locale: 'sk-SK' },
   projects: [
-    { name: 'phone', use: { ...devices['Pixel 7'] } },
-    { name: 'desktop', use: { ...devices['Desktop Chrome'] } },
+    { name: 'phone', use: { ...devices['Pixel 7'] }, testIgnore: /news/ },
+    { name: 'desktop', use: { ...devices['Desktop Chrome'] }, testIgnore: /news/ },
+    // The browser of the two above is a smaller one, which refuses every notification.
+    { name: 'news', use: { ...devices['Pixel 7'], channel: 'chromium' }, testMatch: /news/ },
   ],
   webServer: [
     {

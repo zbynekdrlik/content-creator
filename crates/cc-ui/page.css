@@ -130,3 +130,7 @@ code { display: block; margin-top: 6px; font: 600 13px/1.4 var(--mono); overflow
 @media (min-width: 860px) {
   .one { grid-template-columns: 340px minmax(0, 1fr); align-items: start; }
 }
+.phone { margin-bottom: 12px; }
+.phone .keys:empty { display: none; }
+.phone summary { padding: 8px 0; color: var(--soft); font-size: 15px; cursor: pointer; }
+.phone ol { display: grid; gap: 6px; margin: 4px 0 0; padding-left: 22px; }

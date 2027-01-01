@@ -10,6 +10,7 @@ use gloo_timers::future::TimeoutFuture;
 use leptos::prelude::window;
 use serde::de::DeserializeOwned;
 use web_sys::Blob;
+use wstack_push::Device;
 
 /// With words for the person when it goes wrong.
 type Answer<T> = Result<T, String>;
@@ -158,6 +159,21 @@ pub async fn already(slug: &str, service: Service, attempt: i64) -> Answer<api::
 
 pub async fn looked(slug: &str, service: Service, looked: api::Looked) -> Answer<api::Clip> {
     give(Request::post(&format!("{}/looked", post(slug, service))), &looked).await
+}
+
+/// The server's key, for a browser that is turned on.
+pub async fn notify_key() -> Option<String> {
+    let key = read::<api::NotifyKey>(Request::get("/api/notifications").send().await).await;
+    key.ok().map(|key| key.key)
+}
+
+pub async fn notify_on(device: Device) -> bool {
+    give::<()>(Request::post("/api/notifications/on"), &device).await.is_ok()
+}
+
+pub async fn notify_off(endpoint: String) -> bool {
+    let off = api::NotifyOff { endpoint };
+    give::<()>(Request::post("/api/notifications/off"), &off).await.is_ok()
 }
 
 pub async fn begin_upload(what: &api::BeginUpload) -> Answer<Upload> {

@@ -22,6 +22,8 @@ pub struct Config {
     /// Where people open the page, without a slash at the end. Google sends them back there.
     pub address: Option<String>,
     pub services: Settings,
+    /// The stand-in for the services, which then is the one for the phones too.
+    pub stand_in: Option<String>,
     pub door: Door,
     /// How long after an unknown result somebody can say that the video is not there.
     pub look_after: Duration,
@@ -169,6 +171,7 @@ impl Config {
             addresses,
             address,
             services,
+            stand_in,
             door,
             look_after,
             clock,

@@ -4,10 +4,11 @@ use std::time::Duration;
 
 use cc_publish::Services;
 use cc_server::notes::{self, End};
-use cc_server::{App, Clips, Config, Store, Uploads, connect_youtube};
+use cc_server::{App, Clips, Config, Pace, Store, Uploads, connect_youtube};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing_subscriber::EnvFilter;
+use wstack_push::{Key, Push};
 
 /// So often the numbers of the videos are read when nobody looks at them.
 const READ_EVERY: Duration = Duration::from_hours(6);
@@ -66,10 +67,27 @@ async fn connect(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// The services of the phones want to know whose server writes to them: the address of the page says
+/// it. Without one there are no notifications.
+fn push(config: &Config) -> Result<Option<Push>, Box<dyn std::error::Error>> {
+    let contact = match (&config.stand_in, &config.address) {
+        (Some(_), _) => "https://klipy.example",
+        (None, Some(address)) => address,
+        (None, None) => return Ok(None),
+    };
+    let push = Push::new(Key::open(&config.data.join("push.key"))?, contact)?;
+    Ok(Some(match &config.stand_in {
+        Some(base) => push.also(base),
+        None => push,
+    }))
+}
+
 async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let config = Config::read(var)?;
     let listener = TcpListener::bind(("127.0.0.1", config.port)).await?;
     let mut store = Store::open(&config.data)?;
+    let push = push(&config)?;
+    let pace = if config.stand_in.is_some() { Pace::of_tests() } else { Pace::default() };
     let uploads = config.data.join("uploads");
     let uploads = Uploads::new(uploads, config.clips.clone(), config.encoder)?;
     if let Some(most) = config.most_a_day {
@@ -87,9 +105,14 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     )?
     .with_clock(config.clock)
     .with_uploads(uploads);
+    let app = match push {
+        Some(push) => app.with_push(push),
+        None => app,
+    };
     app.begin()?;
     app.begin_plans();
     app.begin_reading(READ_EVERY);
+    app.begin_news(pace);
     // The store holds the lock of the folder, so the socket there is ours.
     let socket = notes::listen(&config.data);
     if let Err(error) = &socket {

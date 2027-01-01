@@ -3,6 +3,7 @@
 mod access;
 mod clips;
 mod connect;
+mod news;
 mod notes;
 mod plans;
 mod publish;
