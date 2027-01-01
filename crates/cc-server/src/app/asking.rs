@@ -22,6 +22,8 @@ struct Asked {
     at: Instant,
     /// How often it was out without an address.
     linkless: u32,
+    /// It is out, and that is not written down yet.
+    out: Option<Done>,
 }
 
 /// How long the result has been unknown.
@@ -33,6 +35,12 @@ fn age(row: &Row) -> Duration {
 /// The older it is, the less is new.
 fn pause(age: Duration, least: Duration) -> Duration {
     (age / 10).clamp(least, LONGEST.max(least))
+}
+
+/// Whether the address of a video that is out is worth another question. Not when somebody has
+/// decided meanwhile: that it is out is then to be written down at once.
+const fn waits_for_address(done: &Done, linkless: u32, is_unknown: bool) -> bool {
+    is_unknown && done.link.is_none() && done.note.is_none() && linkless < LOOKS_FOR_LINK
 }
 
 impl App {
@@ -66,6 +74,15 @@ impl App {
                 return asked;
             }
         };
+        // Somebody has said "not there" of one that is out, while its address was waited for. That it
+        // is out counts more, or it would go out twice.
+        for (attempt, last) in &mut asked {
+            if !unknown.contains(attempt)
+                && let Some(done) = last.out.take()
+            {
+                self.record(attempt, Late::Look, Ok(done)).await;
+            }
+        }
         asked.retain(|attempt, _| unknown.contains(attempt));
         self.held().retain(|attempt| unknown.contains(attempt));
         for attempt in unknown {
@@ -88,12 +105,12 @@ impl App {
                 continue;
             };
             self.heard(&attempt, &said);
-            let mut last = Asked { at: Instant::now(), linkless: 0 };
+            let mut last = Asked { at: Instant::now(), linkless: 0, out: None };
             match said {
-                Said::Sure(Ok(Done { link: None, note: None, .. }))
-                    if linkless < LOOKS_FOR_LINK =>
+                Said::Sure(Ok(done))
+                    if waits_for_address(&done, linkless, self.place(&attempt).is_some()) =>
                 {
-                    last.linkless = linkless + 1;
+                    (last.linkless, last.out) = (linkless + 1, Some(done));
                 }
                 Said::Sure(result) => {
                     self.record(&attempt, Late::Look, result).await;
@@ -134,6 +151,16 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_address_is_waited_for_only_while_nobody_has_decided() {
+        let done = Done { link: None, note: None, answer: String::new() };
+        assert!(waits_for_address(&done, 0, true));
+        assert!(!waits_for_address(&done, 0, false));
+        assert!(!waits_for_address(&done, LOOKS_FOR_LINK, true));
+        let with = Done { link: Some("https://a".into()), ..done };
+        assert!(!waits_for_address(&with, 0, true));
+    }
 
     #[test]
     fn the_pauses_grow_and_have_an_end() {
