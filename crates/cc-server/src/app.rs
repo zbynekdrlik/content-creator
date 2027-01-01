@@ -925,6 +925,7 @@ async fn discard(
 /// clip is there already. Nothing of it is stored.
 async fn others(
     State(app): State<App>,
+    Extension(Who(who)): Extension<Who>,
     Path((slug, service)): Path<(String, String)>,
 ) -> Answer<Vec<api::Other>> {
     let (_, service, _) = app.find(&slug, &service)?;
@@ -944,7 +945,16 @@ async fn others(
         link: video.link,
         picture: video.picture,
     });
-    Ok(Json(others.collect()))
+    let others: Vec<_> = others.collect();
+    // A press or a plan that ends here leaves no other trace.
+    tracing::info!(
+        who,
+        clip = slug,
+        service = service.key(),
+        count = others.len(),
+        "asked whether it is there"
+    );
+    Ok(Json(others))
 }
 
 async fn already(

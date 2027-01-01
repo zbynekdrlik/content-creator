@@ -89,21 +89,33 @@ pub fn Others(
     };
     let told = match videos {
         Some(videos) => view! {
-            <p role="alert"><strong>{words::IS_IT_THERE}</strong></p>
+            <p><strong>{words::IS_IT_THERE}</strong></p>
             <ul>{videos.into_iter().map(one).collect_view()}</ul>
             <p class="quiet">{words::NOT_ALL}</p>
         }
         .into_any(),
-        None => view! { <p class="problem" role="alert">{words::OTHERS_UNKNOWN}</p> }.into_any(),
+        None => view! { <p class="problem">{words::OTHERS_UNKNOWN}</p> }.into_any(),
     };
-    let (when, label) = match wanted {
-        Wanted::Now => (None, "Nie je tam, zverejniť"),
+    let (when, label, open) = match wanted {
+        Wanted::Now => (None, "Nie je tam, zverejniť", "Ešte sa nič nezverejnilo."),
         Wanted::At(at) => {
-            (Some(words::goes_out(&words::moment(at, year))), "Nie je tam, naplánovať")
+            let when = words::goes_out(&words::moment(at, year));
+            (Some(when), "Nie je tam, naplánovať", "Plán ešte nie je uložený.")
         }
     };
+    // It comes in the place of the form, and whoever does not see it takes it for an end.
+    let place = NodeRef::<leptos::html::Div>::new();
+    Effect::new(move |_| {
+        if let Some(place) = place.get() {
+            request_animation_frame(move || place.scroll_into_view());
+        }
+    });
     view! {
-        <div class="others">
+        <div class="others" node_ref=place>
+            <p class="problem" role="alert">
+                <strong>{open}</strong>
+                " Najprv odpovedzte na otázku o TikToku."
+            </p>
             {told}
             {more.map(|more| view! { <p class="quiet">{more}</p> })}
             {when.map(|when| view! { <p><strong>{when}</strong></p> })}
