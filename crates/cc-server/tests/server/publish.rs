@@ -654,17 +654,22 @@ async fn nothing_goes_to_tiktok_unless_the_person_was_asked() {
     assert_eq!(rig.ask(Method::POST, &path, &press).await.0, StatusCode::OK);
 }
 
-/// TikTok has once worked for 72 minutes on a video (1.1.2027).
-#[tokio::test]
-async fn a_video_that_tiktok_still_works_on_is_asked_for_until_it_is_out() {
+/// A press for TikTok that it still works on when we have stopped waiting.
+async fn worked_on() -> Rig {
     let Rig { fake, settings, folder, .. } = Rig::new().await;
     std::fs::rename(folder.path().join("data"), folder.path().join("old")).unwrap();
     let door = Door::Open("Ja".into());
     let rig = Rig::waiting(door, fake, settings, folder, Duration::ZERO).await;
-    let tiktok = Service::Tiktok;
     rig.fake.behave("tiktok", Mode::ErrorAndLost);
-    rig.press(tiktok, &of(tiktok)).await;
-    assert_eq!(rig.result(tiktok).await.state, State::Unknown);
+    rig.press(Service::Tiktok, &of(Service::Tiktok)).await;
+    assert_eq!(rig.result(Service::Tiktok).await.state, State::Unknown);
+    rig
+}
+
+/// TikTok has once worked for 72 minutes on a video (1.1.2027).
+#[tokio::test]
+async fn a_video_that_tiktok_still_works_on_is_asked_for_until_it_is_out() {
+    let (rig, tiktok) = (worked_on().await, Service::Tiktok);
     // Nobody can say that it is not there as long as TikTok says that it works on it.
     let (status, _) = say(&rig, tiktok, false).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -685,4 +690,35 @@ async fn a_video_that_tiktok_still_works_on_is_asked_for_until_it_is_out() {
     assert_eq!((post.state, post.is_working, post.by_hand), (State::Published, false, false));
     assert!(post.link.is_some());
     assert_eq!(rig.fake.published().len(), 1);
+}
+
+/// The server hears that it is out and has no address yet, and then a person says "not there", who has
+/// heard a moment ago that TikTok works on it.
+#[tokio::test]
+async fn one_that_is_out_without_an_address_cannot_be_called_missing() {
+    let (rig, tiktok) = (worked_on().await, Service::Tiktok);
+    assert_eq!(say(&rig, tiktok, false).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    rig.fake.behave("tiktok", Mode::NoAddress);
+    rig.app.begin_asking(Duration::from_millis(100));
+    while rig.post(tiktok).await.state == State::Unknown {
+        say(&rig, tiktok, false).await;
+        assert_ne!(rig.post(tiktok).await.state, State::Draft);
+    }
+    let post = rig.post(tiktok).await;
+    assert_eq!((post.state, post.link, post.by_hand), (State::Published, None, false));
+    assert_eq!(rig.fake.published().len(), 1);
+}
+
+#[tokio::test]
+async fn no_answer_does_not_end_what_tiktok_has_said() {
+    let (rig, tiktok) = (worked_on().await, Service::Tiktok);
+    assert_eq!(say(&rig, tiktok, false).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    rig.fake.behave("tiktok", Mode::Lost);
+    rig.app.begin_asking(Duration::from_millis(20));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(rig.post(tiktok).await.is_working);
+    for _ in 0..3 {
+        assert_ne!(say(&rig, tiktok, false).await.0, StatusCode::OK);
+        assert_eq!(rig.post(tiktok).await.state, State::Unknown);
+    }
 }

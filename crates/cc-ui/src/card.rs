@@ -481,7 +481,7 @@ pub fn Card(
                 <Show when=move || does_not_know.get()>
                     <p>{words::DOES_NOT_KNOW}</p>
                 </Show>
-                <Show when=move || is_silent.get()>
+                <Show when=move || is_silent.get() && !is_working.get()>
                     <p class="problem">{words::SILENT}</p>
                 </Show>
                 {move || early.get().filter(|_| !is_working.get()).map(|when| view! { <p>{words::too_early(&when)}</p> })}
@@ -630,8 +630,12 @@ pub fn Card(
 /// What came of the last press.
 #[component]
 fn Outcome(service: Service, post: Memo<Option<api::Post>>, state: Memo<State>) -> impl IntoView {
-    let meaning =
-        move || words::meaning(service, state.get()).map(|words| view! { <p>{words}</p> });
+    // While the service works on the video there is nothing for the person to do.
+    let is_working = Memo::new(move |_| post.with(|p| p.as_ref().is_some_and(|p| p.is_working)));
+    let meaning = move || {
+        let words = words::meaning(service, state.get()).filter(|_| !is_working.get());
+        words.map(|words| view! { <p>{words}</p> })
+    };
     let about = move || {
         let post = post.get()?;
         let link = post.link.map(|link| {

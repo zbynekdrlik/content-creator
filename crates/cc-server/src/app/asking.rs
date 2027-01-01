@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use cc_core::Service;
 use cc_publish::{Done, Said};
 
 use super::{App, Late};
@@ -58,14 +59,23 @@ impl App {
         mut asked: HashMap<Attempt, Asked>,
         least: Duration,
     ) -> HashMap<Attempt, Asked> {
-        let Ok(unknown) = self.0.store.unknown() else { return asked };
+        let unknown = match self.0.store.unknown() {
+            Ok(unknown) => unknown,
+            Err(error) => {
+                tracing::error!(?error, "which results are not known cannot be read");
+                return asked;
+            }
+        };
         asked.retain(|attempt, _| unknown.contains(attempt));
+        self.held().retain(|attempt| unknown.contains(attempt));
         for attempt in unknown {
             // It may have been decided while the ones before it were asked for.
             let (Ok(row), Some(place)) = (self.0.store.attempt(&attempt), self.place(&attempt))
             else {
                 continue;
             };
+            // Instagram wants to be asked about a video only for some minutes.
+            let least = if attempt.service == Service::Instagram { LONGEST } else { least };
             let linkless = match asked.get(&attempt) {
                 _ if age(&row) >= A_DAY => continue,
                 Some(last) if last.linkless == 0 && last.at.elapsed() < pause(age(&row), least) => {
@@ -77,7 +87,7 @@ impl App {
             let Some(said) = self.0.services.look_now(attempt.service, &place).await else {
                 continue;
             };
-            self.works_on(&attempt, matches!(said, Said::Working));
+            self.heard(&attempt, &said);
             let mut last = Asked { at: Instant::now(), linkless: 0 };
             match said {
                 Said::Sure(Ok(Done { link: None, note: None, .. }))
@@ -95,26 +105,29 @@ impl App {
         asked
     }
 
-    fn working(&self) -> MutexGuard<'_, HashSet<Attempt>> {
-        self.0.working.lock().unwrap_or_else(PoisonError::into_inner)
+    fn held(&self) -> MutexGuard<'_, HashSet<Attempt>> {
+        self.0.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Keeps what the service has said last: whether it still works on the video.
-    pub(super) fn works_on(&self, attempt: &Attempt, is_it: bool) {
-        let is_new = if is_it {
-            self.working().insert(attempt.clone())
-        } else {
-            self.working().remove(attempt)
+    /// Keeps what the service has said last about a video. One that it works on, or that is out and
+    /// has no address yet, is held: nobody can say that it is not there. No answer changes nothing.
+    pub(super) fn heard(&self, attempt: &Attempt, said: &Said) {
+        let is_held = match said {
+            Said::Working | Said::Sure(Ok(_)) => true,
+            Said::Open | Said::Sure(Err(_)) => false,
+            Said::Silent => return,
         };
+        let is_new =
+            if is_held { self.held().insert(attempt.clone()) } else { self.held().remove(attempt) };
         if is_new {
-            tracing::info!(?attempt, is_it, "whether the service still works on it");
+            tracing::info!(?attempt, is_held, "what the service says of a late video");
             self.tell(&attempt.clip);
         }
     }
 
     /// As long as this is so, nobody can say that the video is not there: it would go out twice.
     pub(super) fn is_working(&self, attempt: &Attempt, row: &Row) -> bool {
-        age(row) < A_DAY && self.working().contains(attempt)
+        age(row) < A_DAY && self.held().contains(attempt)
     }
 }
 

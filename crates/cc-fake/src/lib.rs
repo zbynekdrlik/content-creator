@@ -57,6 +57,8 @@ pub enum Mode {
     ErrorButOut,
     /// The same, and the status does not tell either.
     ErrorAndLost,
+    /// TikTok's video is out, and its address is not known.
+    NoAddress,
     /// YouTube has every byte and the video is out, but it says 308 until it is asked again.
     Whole,
     /// YouTube has every byte and says only 308, for ever.
@@ -159,6 +161,7 @@ impl Mode {
             "empty" => Self::Empty,
             "by-hand" => Self::ByHand,
             "many-by-hand" => Self::ManyByHand,
+            "no-address" => Self::NoAddress,
             _ => return None,
         })
     }
@@ -1457,7 +1460,7 @@ async fn zernio_look(
         }
         Mode::ErrorAndLost => ("publishing", json!({ "status": "uploading" })),
         // The address comes later than the video.
-        _ if is_out && looks == 1 => {
+        mode if is_out && (looks == 1 || mode == Mode::NoAddress) => {
             ("published", json!({ "status": "published", "platformPostUrl": null }))
         }
         _ => {

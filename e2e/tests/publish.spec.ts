@@ -220,6 +220,7 @@ test('nobody says that a video is missing while TikTok still works on it', async
   await missing.click();
   await expect(card.getByText('Služba video ešte spracúva. Niekedy to trvá aj vyše hodiny.')).toBeVisible({ timeout: 15_000 });
   await expect(missing).toBeDisabled();
+  await expect(card.getByText('Pozrite sa na účet')).toHaveCount(0);
   await expect(card.getByText('Treba skontrolovať')).toBeVisible();
   await fits(page);
   await card.getByRole('button', { name: 'Video tam je' }).click();

@@ -86,8 +86,8 @@ struct Inner {
     only_phones_at: Option<String>,
     /// What was sent and could not be taken away from the database.
     sent: Mutex<BTreeSet<i64>>,
-    /// The videos of which the service has said last that it still works on them.
-    working: Mutex<HashSet<Attempt>>,
+    /// The videos that the service still works on, as it has said last.
+    held: Mutex<HashSet<Attempt>>,
     /// Where people look at the clock on the wall.
     zone: TimeZone,
     /// Wakes the one that waits for the next plan.
@@ -169,7 +169,7 @@ impl App {
             push: None,
             only_phones_at: None,
             sent: Mutex::default(),
-            working: Mutex::default(),
+            held: Mutex::default(),
             zone: zone("Europe/Bratislava")?,
             replanned: Notify::new(),
             changed: broadcast::Sender::new(64),
@@ -305,8 +305,9 @@ impl App {
                     return asking.stage(if is_written { Stage::Settled } else { Stage::TooLate });
                 }
                 Some(said @ (Said::Open | Said::Working)) => {
-                    self.works_on(&attempt, matches!(said, Said::Working));
-                    asking.stage(Stage::Open);
+                    self.heard(&attempt, &said);
+                    let is_open = matches!(said, Said::Open);
+                    asking.stage(if is_open { Stage::Open } else { Stage::Working });
                     // Whoever has waited may be gone from here, but not from the page.
                     return self.tell(&attempt.clip);
                 }
@@ -920,8 +921,9 @@ async fn looked(
         let now = *ask.borrow();
         match now.stage {
             Stage::Settled => return app.answer_open(slug).await,
-            // It does not know, so the person who has looked decides.
-            Stage::Open => {}
+            // It does not know, so the person who has looked decides. One that it still works on is
+            // looked at below.
+            Stage::Open | Stage::Working => {}
             // The person decides without the service, and has to know that.
             _ if now.is_silent(app.silence()) => {
                 if !looked.is_silent {
