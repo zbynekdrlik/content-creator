@@ -653,3 +653,36 @@ async fn nothing_goes_to_tiktok_unless_the_person_was_asked() {
     let path = format!("/api/clips/{CLIP}/instagram/publish");
     assert_eq!(rig.ask(Method::POST, &path, &press).await.0, StatusCode::OK);
 }
+
+/// TikTok has once worked for 72 minutes on a video (1.1.2027).
+#[tokio::test]
+async fn a_video_that_tiktok_still_works_on_is_asked_for_until_it_is_out() {
+    let Rig { fake, settings, folder, .. } = Rig::new().await;
+    std::fs::rename(folder.path().join("data"), folder.path().join("old")).unwrap();
+    let door = Door::Open("Ja".into());
+    let rig = Rig::waiting(door, fake, settings, folder, Duration::ZERO).await;
+    let tiktok = Service::Tiktok;
+    rig.fake.behave("tiktok", Mode::ErrorAndLost);
+    rig.press(tiktok, &of(tiktok)).await;
+    assert_eq!(rig.result(tiktok).await.state, State::Unknown);
+    // Nobody can say that it is not there as long as TikTok says that it works on it.
+    let (status, _) = say(&rig, tiktok, false).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let post = rig.post(tiktok).await;
+    assert_eq!((post.state, post.is_working, post.does_not_know), (State::Unknown, true, false));
+
+    rig.app.begin_asking(Duration::from_millis(20));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(rig.post(tiktok).await.state, State::Unknown);
+    rig.fake.behave("tiktok", Mode::Good);
+    let post = loop {
+        let post = rig.post(tiktok).await;
+        if post.state != State::Unknown {
+            break post;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!((post.state, post.is_working, post.by_hand), (State::Published, false, false));
+    assert!(post.link.is_some());
+    assert_eq!(rig.fake.published().len(), 1);
+}

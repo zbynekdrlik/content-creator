@@ -1,3 +1,4 @@
+mod asking;
 mod news;
 mod plans;
 mod statistics;
@@ -474,6 +475,7 @@ impl App {
             wait,
             attempt: row.attempt,
             does_not_know: ask.is_some_and(|ask| ask.does_not_know()),
+            is_working: false,
             is_silent: ask.is_some_and(|ask| ask.is_silent(self.silence())),
             state: row.state,
             text: row.text,

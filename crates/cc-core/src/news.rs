@@ -141,6 +141,7 @@ mod tests {
             wait: 0,
             attempt,
             does_not_know: false,
+            is_working: false,
             is_silent: false,
             note: None,
             answer: None,
