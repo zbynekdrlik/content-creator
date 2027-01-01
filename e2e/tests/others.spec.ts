@@ -232,6 +232,11 @@ test('the time of a plan stays as it was confirmed while the list is read', asyn
 
 test('nobody can miss that a plan is not kept before the answer', async ({ page, clip }) => {
   const video = (number: number) => ({ text: `Staršie video číslo ${number} s popisom na dva riadky #viera`, at: '2026-11-05T18:31:25', link: `https://www.tiktok.com/@ucet/video/${number}`, picture: null });
+  // The moment in which the new keys do nothing, long enough to be seen on a slow machine.
+  await page.addInitScript(() => {
+    const real = window.setTimeout;
+    window.setTimeout = ((work: TimerHandler, after?: number, ...rest: unknown[]) => real(work, after === 700 ? 3000 : after, ...rest)) as typeof setTimeout;
+  });
   await page.route('**/tiktok/others', (route) => route.fulfill({ json: Array.from({ length: 10 }, (_, number) => video(number)) }));
   await clip.open();
   const together = page.getByRole('region', { name: 'Zverejniť naraz', exact: true });
@@ -244,6 +249,7 @@ test('nobody can miss that a plan is not kept before the answer', async ({ page,
   const yes = together.getByRole('button', { name: 'Nie je tam, naplánovať' });
   // The second click of a nervous finger answers nothing.
   await expect(yes).toBeDisabled();
+  await expect(together.getByRole('button', { name: 'Späť' })).toBeDisabled();
   await expect(together.getByText('Plán ešte nie je uložený.')).toBeInViewport({ ratio: 1 });
   await expect(yes).toBeInViewport({ ratio: 1 });
   await fits(page);

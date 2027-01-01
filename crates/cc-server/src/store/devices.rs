@@ -109,17 +109,21 @@ impl Store {
         let read = || {
             self.db()
                 .prepare_cached("SELECT id, at, what FROM news ORDER BY id")?
-                .query_map([], |row| {
-                    let text: String = row.get(2)?;
-                    let news = serde_json::from_str(&text).map_err(|error| {
-                        let text = rusqlite::types::Type::Text;
-                        rusqlite::Error::FromSqlConversionFailure(2, text, error.into())
-                    })?;
-                    Ok((row.get(0)?, row.get(1)?, news))
-                })?
-                .collect::<rusqlite::Result<_>>()
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                .collect::<rusqlite::Result<Vec<(i64, i64, String)>>>()
         };
-        read().map_err(|e| broken(&e))
+        let mut news = Vec::new();
+        for (id, at, text) in read().map_err(|e| broken(&e))? {
+            match serde_json::from_str(&text) {
+                Ok(one) => news.push((id, at, one)),
+                // Of an older version. It must not hold up the others.
+                Err(error) => {
+                    tracing::error!(%error, id, "a notification cannot be read");
+                    self.end_news(id)?;
+                }
+            }
+        }
+        Ok(news)
     }
 
     /// It was sent, or is not worth it any more.
@@ -205,6 +209,7 @@ mod tests {
         drop(store);
         // The one before has ended before it could send.
         let store = Store::open(&folder.path().join("data")).unwrap();
+        store.db().execute("INSERT INTO news (what, at) VALUES ('x', 1)", []).unwrap();
         assert_eq!(sent(&store, &clips), ["new"]);
         assert_eq!(sent(&store, &clips), [""; 0]);
         assert_eq!(sent(&store, &[clip("old", "b")]), ["old"]);

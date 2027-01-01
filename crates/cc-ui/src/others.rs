@@ -138,7 +138,7 @@ pub fn Others(
                 <button type="button" class="ws-key main" disabled=is_off on:click=move |_| no.run(question.clone())>
                     {label}
                 </button>
-                <button type="button" class="ws-key" on:click=move |_| back.run(())>
+                <button type="button" class="ws-key" disabled=is_fresh on:click=move |_| back.run(())>
                     "Späť"
                 </button>
             </div>
