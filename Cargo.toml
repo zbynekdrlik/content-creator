@@ -23,7 +23,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1.55", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1"
-wstack-push = { git = "https://github.com/zbynekdrlik/wstack", branch = "main" }
+wstack-push = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.33.0" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
