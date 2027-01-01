@@ -3,11 +3,16 @@
 
 use cc_core::api::Visibility;
 use cc_core::{Service, Text, api};
+use gloo_timers::future::TimeoutFuture;
 use jiff::civil::DateTime;
 use leptos::prelude::*;
+use leptos::task::spawn_local;
 
 use crate::plan::this_year;
 use crate::{server, words};
+
+/// So long the keys of a new question do nothing.
+const FRESH: u32 = 700;
 
 /// What the person has pressed.
 #[derive(Clone, Copy, PartialEq)]
@@ -89,21 +94,40 @@ pub fn Others(
     };
     let told = match videos {
         Some(videos) => view! {
-            <p role="alert"><strong>{words::IS_IT_THERE}</strong></p>
+            <p><strong>{words::IS_IT_THERE}</strong></p>
             <ul>{videos.into_iter().map(one).collect_view()}</ul>
             <p class="quiet">{words::NOT_ALL}</p>
         }
         .into_any(),
         None => view! { <p class="problem" role="alert">{words::OTHERS_UNKNOWN}</p> }.into_any(),
     };
-    let (when, label) = match wanted {
-        Wanted::Now => (None, "Nie je tam, zverejniť"),
+    let (when, label, open) = match wanted {
+        Wanted::Now => (None, "Nie je tam, zverejniť", "Ešte sa nič nezverejnilo."),
         Wanted::At(at) => {
-            (Some(words::goes_out(&words::moment(at, year))), "Nie je tam, naplánovať")
+            let when = words::goes_out(&words::moment(at, year));
+            (Some(when), "Nie je tam, naplánovať", "Plán ešte nie je uložený.")
         }
     };
+    // It comes in the place of the form, and whoever does not see it takes it for an end.
+    let place = NodeRef::<leptos::html::Div>::new();
+    // Its keys come where the finger has just been, so the second click of a nervous one would answer.
+    let is_fresh = RwSignal::new(true);
+    spawn_local(async move {
+        TimeoutFuture::new(FRESH).await;
+        let _ = is_fresh.try_set(false);
+    });
+    let is_off = Signal::derive(move || is_off.get() || is_fresh.get());
+    Effect::new(move |_| {
+        if let Some(place) = place.get() {
+            request_animation_frame(move || place.scroll_into_view());
+        }
+    });
     view! {
-        <div class="others">
+        <div class="others" node_ref=place>
+            <p class="problem" role="alert">
+                <strong>{open}</strong>
+                " Najprv odpovedzte na otázku o TikToku."
+            </p>
             {told}
             {more.map(|more| view! { <p class="quiet">{more}</p> })}
             {when.map(|when| view! { <p><strong>{when}</strong></p> })}
@@ -114,7 +138,7 @@ pub fn Others(
                 <button type="button" class="ws-key main" disabled=is_off on:click=move |_| no.run(question.clone())>
                     {label}
                 </button>
-                <button type="button" class="ws-key" on:click=move |_| back.run(())>
+                <button type="button" class="ws-key" disabled=is_fresh on:click=move |_| back.run(())>
                     "Späť"
                 </button>
             </div>

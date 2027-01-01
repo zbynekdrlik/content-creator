@@ -17,5 +17,5 @@ pub use clips::Clips;
 pub use clock::Clock;
 pub use config::Config;
 pub use connect::connect_youtube;
-pub use store::{Audit, Count, Store};
+pub use store::{Audit, Count, Device, Store};
 pub use uploads::{Uploads, usual_encoder};

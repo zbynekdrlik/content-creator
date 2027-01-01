@@ -229,3 +229,40 @@ test('the time of a plan stays as it was confirmed while the list is read', asyn
   letGo();
   await expect(card.getByText(/^Vyjde\svo?\s.*19:00$/)).toBeVisible();
 });
+
+test('nobody can miss that a plan is not kept before the answer', async ({ page, clip }) => {
+  const video = (number: number) => ({ text: `Staršie video číslo ${number} s popisom na dva riadky #viera`, at: '2026-11-05T18:31:25', link: `https://www.tiktok.com/@ucet/video/${number}`, picture: null });
+  // The moment in which the new keys do nothing, long enough to be seen on a slow machine.
+  await page.addInitScript(() => {
+    const real = window.setTimeout;
+    window.setTimeout = ((work: TimerHandler, after?: number, ...rest: unknown[]) => real(work, after === 700 ? 3000 : after, ...rest)) as typeof setTimeout;
+  });
+  await page.route('**/tiktok/others', (route) => route.fulfill({ json: Array.from({ length: 10 }, (_, number) => video(number)) }));
+  await clip.open();
+  const together = page.getByRole('region', { name: 'Zverejniť naraz', exact: true });
+  await together.getByLabel('Instagram').check();
+  await together.getByLabel('TikTok').check();
+  await together.getByRole('button', { name: 'Naplánovať vybrané' }).click();
+  await together.getByLabel('Deň').fill(tomorrow());
+  await together.getByLabel('Čas na Slovensku').fill('19:00');
+  await together.getByRole('button', { name: 'Potvrdiť plán' }).click();
+  const yes = together.getByRole('button', { name: 'Nie je tam, naplánovať' });
+  // The second click of a nervous finger answers nothing.
+  await expect(yes).toBeDisabled();
+  await expect(together.getByRole('button', { name: 'Späť' })).toBeDisabled();
+  await expect(together.getByText('Plán ešte nie je uložený.')).toBeInViewport({ ratio: 1 });
+  await expect(yes).toBeInViewport({ ratio: 1 });
+  await fits(page);
+  await yes.click();
+  for (const service of ['instagram', 'tiktok'] as const) {
+    const card = clip.card(service);
+    await expect(card.getByText('Naplánované', { exact: true })).toBeVisible();
+    await card.getByRole('button', { name: 'Zrušiť plán' }).click();
+  }
+  await expect(together.getByText('Plán ešte nie je uložený.')).toHaveCount(0);
+
+  const card = clip.card('tiktok');
+  await card.getByRole('button', { name: 'Zverejniť' }).click();
+  await expect(card.getByText('Ešte sa nič nezverejnilo.')).toBeInViewport({ ratio: 1 });
+  await expect(card.getByRole('button', { name: 'Nie je tam, zverejniť' })).toBeInViewport({ ratio: 1 });
+});

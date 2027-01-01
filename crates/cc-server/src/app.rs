@@ -925,6 +925,7 @@ async fn discard(
 /// clip is there already. Nothing of it is stored.
 async fn others(
     State(app): State<App>,
+    Extension(Who(who)): Extension<Who>,
     Path((slug, service)): Path<(String, String)>,
 ) -> Answer<Vec<api::Other>> {
     let (_, service, _) = app.find(&slug, &service)?;
@@ -932,7 +933,12 @@ async fn others(
         return Err(api::Error::NotFound.into());
     }
     let all = app.0.services.on_tiktok().await.map_err(|trouble| {
-        tracing::warn!(?trouble, "the videos of the account are not known");
+        tracing::warn!(
+            who,
+            clip = slug,
+            ?trouble,
+            "asked whether it is there, and the list is not known"
+        );
         api::Error::Server
     })?;
     let ours = app.0.store.links(service)?;
@@ -944,7 +950,16 @@ async fn others(
         link: video.link,
         picture: video.picture,
     });
-    Ok(Json(others.collect()))
+    let others: Vec<_> = others.collect();
+    // A press or a plan that ends here leaves no other trace.
+    tracing::info!(
+        who,
+        clip = slug,
+        service = service.key(),
+        count = others.len(),
+        "asked whether it is there"
+    );
+    Ok(Json(others))
 }
 
 async fn already(

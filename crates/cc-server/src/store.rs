@@ -1,4 +1,5 @@
 mod counts;
+mod devices;
 mod notes;
 mod plans;
 mod replies;
@@ -13,19 +14,21 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use cc_core::{Refusal, Service, State, Text, api};
 use cc_publish::{Done, Failure};
 pub use counts::{Count, Out};
+pub use devices::Device;
 use jiff::Timestamp;
 pub use plans::{Plan, Seen};
 pub use replies::{Begun, Reply};
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 
 /// Each runs once, in this order. A new one goes to the end; none of these is ever changed.
-const MIGRATIONS: [&str; 6] = [
+const MIGRATIONS: [&str; 7] = [
     include_str!("../migrations/001_posts_and_audit.sql"),
     include_str!("../migrations/002_where_it_is_at_the_service.sql"),
     include_str!("../migrations/003_attempts.sql"),
     include_str!("../migrations/004_notes.sql"),
     include_str!("../migrations/005_counts_and_replies.sql"),
     include_str!("../migrations/006_plans.sql"),
+    include_str!("../migrations/007_news.sql"),
 ];
 
 /// What we know about the clips, in SQLite. Every change is one transaction with its audit line.
@@ -641,7 +644,7 @@ mod tests {
         assert_eq!(TABLES.map(|table| rows(&db, table)), before);
         assert!(rows(&db, "counts").is_empty() && rows(&db, "replies").is_empty());
         let version: u32 = db.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version as usize, MIGRATIONS.len());
         // The audit is still only added to.
         assert!(db.execute("DELETE FROM audit", []).is_err());
         drop(db);
@@ -685,7 +688,46 @@ mod tests {
         assert_eq!(TABLES.map(|table| rows(&db, table)), before);
         assert!(rows(&db, "plans").is_empty());
         let version: u32 = db.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version as usize, MIGRATIONS.len());
+        assert!(db.execute("DELETE FROM audit", []).is_err());
+    }
+
+    #[test]
+    fn migration_007_leaves_all_that_was_there_as_it_was() {
+        const TABLES: [&str; 7] =
+            ["posts", "audit", "notes", "counts", "replies", "revoked", "plans"];
+        let folder = tempfile::tempdir().unwrap();
+        let db = Connection::open(folder.path().join("content-creator.db")).unwrap();
+        for migration in &MIGRATIONS[..6] {
+            db.execute_batch(migration).unwrap();
+        }
+        db.pragma_update(None, "user_version", 6).unwrap();
+        db.execute_batch(
+            "INSERT INTO posts (clip, service, state, title, text, by_hand, attempt)
+             VALUES ('a', 'youtube', 'draft', 'Názov', 'Popis', 0, 2);
+             INSERT INTO audit (at, who, clip, service, what, title, text, answer, attempt)
+             VALUES ('2026-12-28T10:00:00Z', 'Jana', 'a', 'youtube', 'pressed', 'Názov', 'Popis', NULL, 2);
+             INSERT INTO notes (key, clip, fingerprint, seconds, text, who, state, taken)
+             VALUES ('12345678', 'a', 'f', 3, 'Titulky', 'Jana', 'taken', '2026-12-28T10:02:00Z');
+             INSERT INTO counts VALUES
+                 ('a', 'youtube', '2026-12-28', 'x', '2026-12-28T10:00:00Z', 5, 0, NULL, 1, 2, '2026-12-26');
+             INSERT INTO replies (key, clip, service, comment, who, at, state, why, decided)
+             VALUES ('12345678', 'a', 'youtube', 'c', 'Jana', '2026-12-28T10:00:00Z', 'unknown', NULL, 'there');
+             INSERT INTO revoked VALUES ('youtube', 17);
+             INSERT INTO plans (clip, service, at, who, fingerprint, title, text, visibility, after_note)
+             VALUES ('a', 'youtube', 1800000000, 'Jana', 'f', 'Názov', 'Popis', 'public', 1);",
+        )
+        .unwrap();
+        let before = TABLES.map(|table| rows(&db, table));
+        assert_eq!(before.each_ref().map(Vec::len), [1; 7]);
+        drop(db);
+
+        let store = Store::open(folder.path()).unwrap();
+        let db = store.db();
+        assert_eq!(TABLES.map(|table| rows(&db, table)), before);
+        for new in ["devices", "told", "told_begun", "news"] {
+            assert!(rows(&db, new).is_empty(), "{new}");
+        }
         assert!(db.execute("DELETE FROM audit", []).is_err());
     }
 
