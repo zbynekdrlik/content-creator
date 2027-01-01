@@ -22,6 +22,7 @@ use base64::prelude::BASE64_URL_SAFE_NO_PAD;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use serde_json::{Value, json};
+use wstack_push::{Device, Note, Phone};
 
 /// How a service behaves.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -200,6 +201,10 @@ struct Inner {
     /// What Google was asked at each consent, by its challenge: where the person goes back to, and
     /// the permissions.
     consents: BTreeMap<String, (String, String)>,
+    /// Phones that get notifications, by the name in their address, with what they have got.
+    phones: BTreeMap<String, (Phone, Vec<Note>)>,
+    /// What the service of the phones answers, when it is not 201.
+    phones_answer: Option<StatusCode>,
 }
 
 #[derive(Clone, Default)]
@@ -412,6 +417,28 @@ impl Fake {
         }
     }
 
+    /// A new phone at the service of phones, which is this fake at `base`.
+    ///
+    /// # Panics
+    /// When the computer gives no random numbers.
+    pub fn phone(&self, base: &str, name: &str) -> Device {
+        let phone = Phone::new(&format!("{base}/push/{name}"));
+        let device = phone.device();
+        self.inner().phones.insert(name.into(), (phone, Vec::new()));
+        device
+    }
+
+    /// What a phone has got.
+    #[must_use]
+    pub fn notes(&self, name: &str) -> Vec<Note> {
+        self.inner().phones.get(name).map(|(_, notes)| notes.clone()).unwrap_or_default()
+    }
+
+    /// From now on the service of the phones takes nothing and answers this.
+    pub fn refuse_phones(&self, answer: Option<StatusCode>) {
+        self.inner().phones_answer = answer;
+    }
+
     pub fn router(self) -> Router {
         Router::new()
             .route("/google/consent", get(google_consent))
@@ -434,10 +461,12 @@ impl Fake {
             .route("/zernio/accounts/{id}/posts", get(zernio_videos))
             .route("/zernio/posts", post(zernio_begin))
             .route("/zernio/posts/{id}", get(zernio_look).patch(zernio_publish))
+            .route("/push/{name}", post(push))
             .fallback(unknown)
             .route_layer(from_fn_with_state(self.clone(), record))
             .route("/fake/published", get(told))
             .route("/fake/replies", get(told_replies))
+            .route("/fake/phone/{name}", get(told_phone).post(new_phone))
             .route("/fake/{service}/{mode}", post(told_to))
             .layer(DefaultBodyLimit::disable())
             .with_state(self)
@@ -478,6 +507,32 @@ async fn told_to(
 async fn told(State(fake): State<Fake>) -> Json<Value> {
     let one = |p: Published| json!({ "service": p.service, "title": p.title, "text": p.text, "size": p.bytes.len() });
     Json(fake.published().into_iter().map(one).collect())
+}
+
+/// The service that a browser's maker has for notifications.
+async fn push(State(fake): State<Fake>, Path(name): Path<String>, body: Bytes) -> StatusCode {
+    let mut inner = fake.inner();
+    if let Some(answer) = inner.phones_answer {
+        return answer;
+    }
+    let Some((phone, notes)) = inner.phones.get_mut(&name) else { return StatusCode::GONE };
+    let Some(note) = phone.read(&body) else { return StatusCode::BAD_REQUEST };
+    notes.push(note);
+    StatusCode::CREATED
+}
+
+/// Makes a phone, and answers what its browser would give to a page.
+async fn new_phone(
+    State(fake): State<Fake>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+) -> Json<Device> {
+    let host = headers.get(header::HOST).and_then(|host| host.to_str().ok()).unwrap_or_default();
+    Json(fake.phone(&format!("http://{host}"), &name))
+}
+
+async fn told_phone(State(fake): State<Fake>, Path(name): Path<String>) -> Json<Vec<Note>> {
+    Json(fake.notes(&name))
 }
 
 async fn told_replies(State(fake): State<Fake>) -> Json<Value> {

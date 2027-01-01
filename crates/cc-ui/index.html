@@ -11,6 +11,10 @@
 <link rel="apple-touch-icon" href="icon.png">
 <link data-trunk rel="copy-file" href="manifest.webmanifest">
 <link data-trunk rel="copy-file" href="icon.png">
+<link data-trunk rel="copy-file" href="badge.png">
+<link data-trunk rel="copy-file" href="sw.js">
+<!-- Android offers to install the page, often before the program below runs. It is kept for the key. -->
+<script>addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); window.wstackInstall = e; });</script>
 <!-- No integrity: a browser warns about it on the programs that are loaded ahead, and all comes
      from the same server. -->
 <link data-trunk rel="rust" href="Cargo.toml" data-integrity="none" data-wasm-opt="z">

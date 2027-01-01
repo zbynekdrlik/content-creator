@@ -14,7 +14,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use cc_core::{Refusal, Service, State, Text, api};
 use cc_publish::{Done, Failure};
 pub use counts::{Count, Out};
-pub use devices::Device;
 use jiff::Timestamp;
 pub use plans::{Plan, Seen};
 pub use replies::{Begun, Reply};

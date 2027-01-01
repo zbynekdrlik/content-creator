@@ -6,6 +6,7 @@ mod clip;
 mod connect;
 mod early;
 mod list;
+mod news;
 mod notes;
 mod others;
 mod plan;
@@ -95,6 +96,7 @@ fn Page() -> impl IntoView {
     provide_context(told);
     provide_context(card::Unsaved::new());
     provide_context(talk::Drafts::default());
+    provide_context(news::Phone::new());
     leptos::task::spawn_local(server::follow(move || told.load()));
 
     let version = RwSignal::new(String::new());
@@ -113,7 +115,18 @@ fn Page() -> impl IntoView {
     });
     let who = move || told.clips.with(|clips| clips.as_ref().map(|clips| clips.who.clone()));
     let trouble = move || {
-        told.trouble.get().map(|words| view! { <p class="trouble" role="alert">{words}</p> })
+        // An installed page has no such key of the browser.
+        let again = move |_| {
+            let _ = window().location().reload();
+        };
+        told.trouble.get().map(|words| {
+            view! {
+                <div class="trouble">
+                    <p role="alert">{words}</p>
+                    <button type="button" class="ws-key" on:click=again>"Načítať znova"</button>
+                </div>
+            }
+        })
     };
 
     let came = move || {

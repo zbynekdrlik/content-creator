@@ -1,25 +1,18 @@
 use cc_core::api;
 use cc_core::news::{News, Told};
 use rusqlite::{OptionalExtension as _, TransactionBehavior, params};
+use wstack_push::{Device, Keys};
 
 use super::{Store, broken};
 
 /// More devices than this nobody here has, so it is a fault.
 const MOST: i64 = 100;
 
-/// A browser that gets notifications.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Device {
-    pub address: String,
-    pub key: String,
-    pub secret: String,
-}
-
 impl Store {
     /// # Errors
     /// When the database is broken or there are too many.
     pub fn add_device(&self, who: &str, device: &Device) -> Result<(), api::Error> {
-        let Device { address, key, secret } = device;
+        let Device { endpoint: address, keys: Keys { p256dh: key, auth: secret } } = device;
         let added = self.db().execute(
             "INSERT INTO devices (address, key, secret, who)
              SELECT ?1, ?2, ?3, ?4
@@ -51,7 +44,8 @@ impl Store {
             self.db()
                 .prepare_cached("SELECT address, key, secret FROM devices ORDER BY since, address")?
                 .query_map([], |row| {
-                    Ok(Device { address: row.get(0)?, key: row.get(1)?, secret: row.get(2)? })
+                    let keys = Keys { p256dh: row.get(1)?, auth: row.get(2)? };
+                    Ok(Device { endpoint: row.get(0)?, keys })
                 })?
                 .collect::<rusqlite::Result<_>>()
         };
@@ -152,7 +146,8 @@ mod tests {
     }
 
     fn device(address: &str, key: &str) -> Device {
-        Device { address: address.into(), key: key.into(), secret: "s".into() }
+        let keys = Keys { p256dh: key.into(), auth: "s".into() };
+        Device { endpoint: address.into(), keys }
     }
 
     fn clip(slug: &str, fingerprint: &str) -> api::Clip {

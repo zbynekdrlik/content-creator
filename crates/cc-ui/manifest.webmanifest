@@ -2,6 +2,8 @@
   "name": "Klipy na zverejnenie",
   "short_name": "Klipy",
   "lang": "sk",
+  "id": "/",
+  "scope": "./",
   "start_url": "./",
   "display": "standalone",
   "background_color": "#07070c",

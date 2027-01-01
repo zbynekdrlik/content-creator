@@ -1,11 +1,12 @@
+mod news;
 mod plans;
 mod statistics;
 mod talk;
 mod uploads;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path as FilePath;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::extract::rejection::QueryRejection;
@@ -28,6 +29,7 @@ use serde::Deserialize;
 use tokio::sync::{Notify, broadcast};
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::set_header::SetResponseHeaderLayer;
+use wstack_push::Push;
 
 use crate::asks::{Asking, Asks, Stage};
 use crate::clips::Found;
@@ -35,6 +37,7 @@ use crate::connect::{Back, Tries};
 use crate::store::{Attempt, Looked, Of};
 use crate::uploads::PART;
 use crate::{Audit, Clips, Clock, Door, Store, Uploads};
+pub use news::Pace;
 use statistics::Board;
 
 /// So many videos of an account a person looks through.
@@ -73,6 +76,12 @@ struct Inner {
     clock: Clock,
     /// Without it nobody brings a video.
     uploads: Option<Uploads>,
+    /// Without it nobody gets notifications.
+    push: Option<Push>,
+    /// The only service of phones that is written to, in tests.
+    only_phones_at: Option<String>,
+    /// What was sent and could not be taken away from the database.
+    sent: Mutex<BTreeSet<i64>>,
     /// Where people look at the clock on the wall.
     zone: TimeZone,
     /// Wakes the one that waits for the next plan.
@@ -151,6 +160,9 @@ impl App {
             board: Board::default(),
             clock: Clock::default(),
             uploads: None,
+            push: None,
+            only_phones_at: None,
+            sent: Mutex::default(),
             zone: zone("Europe/Bratislava")?,
             replanned: Notify::new(),
             changed: broadcast::Sender::new(64),
@@ -166,6 +178,18 @@ impl App {
     pub fn with_uploads(mut self, uploads: Uploads) -> Self {
         Arc::get_mut(&mut self.0).expect("only a new app gets a place for uploads").uploads =
             Some(uploads);
+        self
+    }
+
+    /// Lets people turn notifications on. With `only` no other service of phones is written to, so
+    /// that a test on a copy of the real data reaches nobody.
+    ///
+    /// # Panics
+    /// When the app is in use already.
+    #[must_use]
+    pub fn with_push(mut self, push: Push, only: Option<String>) -> Self {
+        let inner = Arc::get_mut(&mut self.0).expect("only a new app gets notifications");
+        (inner.push, inner.only_phones_at) = (Some(push), only);
         self
     }
 
@@ -328,6 +352,10 @@ impl App {
             .route("/api/clips/{slug}/{service}/already", post(already))
             .route("/api/clips/{slug}/{service}/take-back", post(take_back))
             .route("/api/changes", get(changes))
+            .route("/api/notifications", get(news::key))
+            .route("/api/notifications/on", post(news::turn_on))
+            .route("/api/notifications/off", post(news::turn_off))
+            .route("/wstack-push.js", get(news::worker))
             .route("/api/connect/youtube", post(connect))
             .route(BACK, get(come_back))
             .fallback_service(ServeDir::new(page))
@@ -487,6 +515,23 @@ impl App {
         })
     }
 
+    /// Every clip that there is, also one without its folder that has something open.
+    fn all_clips(&self) -> Result<Vec<api::Clip>, api::Error> {
+        let all = self.0.clips.all().map_err(|error| {
+            tracing::error!(%error, "the folder with the clips cannot be read");
+            api::Error::Server
+        })?;
+        let mut clips: Vec<api::Clip> =
+            all.iter().map(|found| self.shown(found)).collect::<Result<_, _>>()?;
+        let open = self.0.store.open_posts(self.0.clock.now())?.into_iter().map(|(slug, _)| slug);
+        for slug in open.chain(self.0.store.clips_with_notes()?) {
+            if clips.iter().all(|clip| clip.slug != slug) {
+                clips.push(self.gone(&slug)?);
+            }
+        }
+        Ok(clips)
+    }
+
     /// The clip as it is now, also without its folder.
     async fn answer_open(&self, slug: String) -> Answer<api::Clip> {
         let show = move |app: &Self| match app.0.clips.find(&slug) {
@@ -606,22 +651,7 @@ async fn status() -> Json<api::Status> {
 }
 
 async fn clips(State(app): State<App>, Extension(Who(who)): Extension<Who>) -> Answer<api::Clips> {
-    let clips = app.reading(|app| {
-        let all = app.0.clips.all().map_err(|error| {
-            tracing::error!(%error, "the folder with the clips cannot be read");
-            api::Error::Server
-        })?;
-        let mut clips: Vec<api::Clip> =
-            all.iter().map(|found| app.shown(found)).collect::<Result<_, _>>()?;
-        let open = app.0.store.open_posts(app.0.clock.now())?.into_iter().map(|(slug, _)| slug);
-        for slug in open.chain(app.0.store.clips_with_notes()?) {
-            if clips.iter().all(|clip| clip.slug != slug) {
-                clips.push(app.gone(&slug)?);
-            }
-        }
-        Ok(clips)
-    });
-    Ok(Json(api::Clips { who, clips: clips.await? }))
+    Ok(Json(api::Clips { who, clips: app.reading(App::all_clips).await? }))
 }
 
 async fn clip(State(app): State<App>, Path(slug): Path<String>) -> Answer<api::Clip> {

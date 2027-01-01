@@ -12,6 +12,20 @@ pub struct Status {
     pub version: String,
 }
 
+/// `GET /api/notifications`
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotifyKey {
+    /// The public half of the server's key, as a browser wants it.
+    pub key: String,
+}
+
+/// `POST /api/notifications/off`
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotifyOff {
+    /// The address of the device.
+    pub endpoint: String,
+}
+
 /// `GET /api/clips`
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Clips {
