@@ -38,7 +38,10 @@ pub async fn comments(State(app): State<App>, Path(slug): Path<String>) -> Answe
     let out = app.out(Some(&slug))?.pop();
     if out.is_none() {
         // A person may have just taken back that it is out, while the page was asking.
-        app.0.clips.find(&slug).ok_or(api::Error::NotFound)?;
+        // The folder of the clip may be gone too.
+        let is_known =
+            app.0.clips.find(&slug).is_some() || !app.open_posts(&slug, None)?.is_empty();
+        is_known.then_some(()).ok_or(api::Error::NotFound)?;
     }
     let video = out.as_ref().and_then(id_of);
     let commenting = &app.0.services.commenting;

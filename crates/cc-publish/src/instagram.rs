@@ -54,7 +54,9 @@ impl Instagram<'_> {
                 Ok(status) => match read(&status) {
                     Look::Out(done) => return Ready::Said(Ok(done)),
                     Look::Not(not_out) => return Ready::Said(Err(not_out)),
-                    Look::Open(told) | Look::Silent(told) => Trouble::new(Why::Unreachable, told),
+                    Look::Open(told) | Look::Working(told) | Look::Silent(told) => {
+                        Trouble::new(Why::Unreachable, told)
+                    }
                 },
                 Err(trouble) if trouble.why == Why::Unreachable => trouble,
                 Err(trouble) => return Ready::No(trouble),

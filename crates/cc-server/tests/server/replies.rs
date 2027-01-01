@@ -3,15 +3,15 @@
 use std::process::Stdio;
 use std::time::Duration;
 
-use cc_core::Service;
 use cc_core::stats::Login;
 use cc_core::talk::{Comments, Given, Replied, Talk};
+use cc_core::{Service, State};
 use cc_fake::Mode;
 use cc_server::{Audit, Door};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
-use crate::rig::{CLIP, Rig, copy_of};
+use crate::rig::{CLIP, Rig, copy_of, proposal};
 use crate::statistics::{accounts, put_out};
 
 const FIRST: &str = "Ug-one-video0";
@@ -420,4 +420,17 @@ async fn no_comment_no_answer_and_no_token_reaches_the_log() {
     {
         assert!(!log.contains(secret), "{secret} is in the log");
     }
+}
+
+/// "It was a mistake" at a clip whose folder is gone, while the page was asking for the comments.
+#[tokio::test]
+async fn a_clip_without_its_folder_that_is_not_out_any_more_has_no_comments() {
+    let rig = Rig::new().await;
+    rig.fake.behave("youtube", Mode::Lost);
+    rig.press(Service::Youtube, &proposal()).await;
+    assert_eq!(rig.result(Service::Youtube).await.state, State::Unknown);
+    std::fs::remove_dir_all(rig.folder.path().join("clips").join(CLIP)).unwrap();
+    assert_eq!(talk(&rig).await.comments, Comments::NoLink);
+    let nowhere = format!("{}/api/clips/nikde/comments", rig.base);
+    assert_eq!(rig.http.get(nowhere).send().await.unwrap().status(), StatusCode::NOT_FOUND);
 }

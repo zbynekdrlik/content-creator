@@ -232,6 +232,14 @@ impl Publish for Tiktok<'_> {
                 answer: post.told(),
             });
         }
-        NotOut::tiktok(&post).map_or_else(|| Look::Open(post.told()), Look::Not)
+        if let Some(not_out) = NotOut::tiktok(&post) {
+            return Look::Not(not_out);
+        }
+        // Once it was so for 72 minutes, and then the video was out.
+        let is_working = post.json()["status"] == "publishing"
+            && ["pending", "uploading", "processing", "publishing"]
+                .iter()
+                .any(|status| one["status"] == *status);
+        if is_working { Look::Working(post.told()) } else { Look::Open(post.told()) }
     }
 }

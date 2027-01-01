@@ -24,6 +24,8 @@ pub enum Stage {
     Settled,
     /// The service has answered, and does not know.
     Open,
+    /// It says that it still works on the video. That never counts for the next question.
+    Working,
     /// It has not answered for as long as we wait.
     Silent,
     /// It has said it for sure, but somebody had decided meanwhile, so nothing was written down.
@@ -55,7 +57,7 @@ impl Ask {
         match self.stage {
             Stage::Open => self.does_not_know(),
             // The decision may have been taken back.
-            Stage::TooLate => false,
+            Stage::TooLate | Stage::Working => false,
             _ => self.at.elapsed() < FRESH,
         }
     }
@@ -96,7 +98,8 @@ impl Asks {
         }
         // Who was silent before does not get all the time once more.
         let since = last.and_then(|(_, now)| {
-            now.since.filter(|_| !matches!(now.stage, Stage::Open | Stage::TooLate))
+            now.since
+                .filter(|_| !matches!(now.stage, Stage::Open | Stage::Working | Stage::TooLate))
         });
         let (tell, ask) = watch::channel(Ask { stage: Stage::Asking, at: Instant::now(), since });
         begin(Asking(tell));

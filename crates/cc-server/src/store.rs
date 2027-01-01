@@ -513,6 +513,14 @@ impl Store {
                 Ok(())
             })?;
         }
+        self.unknown()
+    }
+
+    /// Every attempt whose result is not known.
+    ///
+    /// # Errors
+    /// When the database is broken.
+    pub fn unknown(&self) -> Result<Vec<Attempt>, api::Error> {
         self.attempts("state = 'unknown'")
     }
 

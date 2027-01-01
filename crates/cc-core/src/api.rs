@@ -143,6 +143,9 @@ pub struct Post {
     /// The service has just answered that it does not know whether the video is there, so a person may
     /// decide.
     pub does_not_know: bool,
+    /// The service says that it still works on the video, so nobody can say that it is not there.
+    #[serde(default)]
+    pub is_working: bool,
     /// The service was asked whether the video is there and has not answered for so long that a
     /// person may decide without it.
     pub is_silent: bool,

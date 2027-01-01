@@ -108,6 +108,8 @@ enum Look {
     Not(NotOut),
     /// The service has answered, and does not know yet.
     Open(String),
+    /// It says that it still works on the video.
+    Working(String),
     /// It could not be asked, or its answer says nothing about the video.
     Silent(String),
 }
@@ -125,6 +127,8 @@ pub enum Said {
     Sure(Result<Done, Failure>),
     /// The service has answered, and does not know.
     Open,
+    /// The service says that it still works on it.
+    Working,
     /// The service has not answered.
     Silent,
 }
@@ -179,7 +183,7 @@ trait Publish: Sync {
                 match self.look_once(token, place).await {
                     Look::Out(done) => return Ok(done),
                     Look::Not(not_out) => return Err(not_out.into()),
-                    Look::Open(told) | Look::Silent(told) => last = told,
+                    Look::Open(told) | Look::Working(told) | Look::Silent(told) => last = told,
                 }
                 tokio::time::sleep(self.tools().settings.wait(Self::PACE.0)).await;
             }
@@ -583,6 +587,7 @@ impl Services {
             Look::Out(done) => Ok(done),
             Look::Not(not_out) => Err(not_out.into()),
             Look::Open(_) => return Some(Said::Open),
+            Look::Working(_) => return Some(Said::Working),
             Look::Silent(told) => {
                 let told = secrets.clean(&told);
                 tracing::warn!(service = service.key(), told, "no answer about a video");
